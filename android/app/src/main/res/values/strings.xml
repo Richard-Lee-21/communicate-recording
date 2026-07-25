@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">沟通记录采集</string>
+    <string name="oem_folder_configured">通话录音目录：已配置</string>
+    <string name="oem_folder_not_configured">通话录音目录：未配置</string>
+    <string name="select_oem_folder">选择录音目录</string>
+    <string name="change_oem_folder">更改录音目录</string>
+    <string name="clear_oem_folder">清除目录配置</string>
+</resources>
