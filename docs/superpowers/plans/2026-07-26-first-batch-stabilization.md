@@ -411,7 +411,7 @@ git commit -m "test(server): strengthen upload and migration contracts"
 - Modify: `android/README.md`
 - Modify: `server/README.md`
 - Modify: `docs/PROJECT_STATUS_AND_ROADMAP.md`
-- Modify: `docs/MVP_DEVELOPMENT_PLAN.md`
+- Modify: `docs/plans/2026-07-25-mvp-implementation.md`
 
 ### 5.1 Correct setup and upload-boundary documentation
 
@@ -433,7 +433,7 @@ git commit -m "test(server): strengthen upload and migration contracts"
 
 - [ ] Do not write final test counts yet. Reserve exact counts and build results for Task 6 after fresh verification.
 
-- [ ] Add a prominent notice at the top of `docs/MVP_DEVELOPMENT_PLAN.md`: it is a goal/vision document and not a statement of current implementation; `PROJECT_STATUS_AND_ROADMAP.md` is the authoritative current-status document.
+- [ ] Add a prominent notice at the top of `docs/plans/2026-07-25-mvp-implementation.md`: it is a goal/vision document and not a statement of current implementation; `PROJECT_STATUS_AND_ROADMAP.md` is the authoritative current-status document.
 
 ### 5.3 Verify and commit
 
@@ -447,7 +447,7 @@ git commit -m "test(server): strengthen upload and migration contracts"
 
 ```powershell
 git add android/README.md server/README.md `
-        docs/PROJECT_STATUS_AND_ROADMAP.md docs/MVP_DEVELOPMENT_PLAN.md
+        docs/PROJECT_STATUS_AND_ROADMAP.md docs/plans/2026-07-25-mvp-implementation.md
 git commit -m "docs: align project status with verified implementation"
 ```
 

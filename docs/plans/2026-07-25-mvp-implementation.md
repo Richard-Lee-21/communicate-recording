@@ -1,5 +1,7 @@
 # 沟通记录系统 MVP 实施计划
 
+> **文档定位：** 本文描述目标愿景和计划范围，不代表当前代码已经实现这些能力。当前实现状态、已验证能力和后续优先级以 [`../PROJECT_STATUS_AND_ROADMAP.md`](../PROJECT_STATUS_AND_ROADMAP.md) 为准。
+
 ## 目标与固定约束
 
 - 在 OPPO A1i（8GB+256GB）、Android 14、ColorOS 14 上交付公司内部侧载安装的 Android 信息采集 App。
