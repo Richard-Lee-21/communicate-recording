@@ -3,6 +3,7 @@
 更新日期：2026-07-26
 当前阶段：基础采集与断点上传核心组件已实现，产品入口与认证边界尚未完成
 开发分支：`codex/first-batch-stabilization`
+验证代码基线：`a57b506`
 
 ## 1. 项目目标与当前约束
 
@@ -98,24 +99,26 @@
 
 ## 3. 当前验证结果
 
-> 第一批稳定化修改完成后将执行一次全量复验。下表在复验前不作为当前分支的最终通过声明。
+验证日期：2026-07-26
 
 | 检查项 | 结果 |
 | --- | --- |
-| Android JVM 单元测试 | 待本批全量复验 |
-| 服务端 pytest | 待本批全量复验 |
-| Android Debug APK | 待本批全量复验 |
-| Android Release APK | 待本批全量复验；正式签名未配置 |
-| Android Lint | 待本批全量复验 |
-| Alembic | 待本批执行 `current` 与 `check` |
+| Android JVM 单元测试 | 141 项通过，0 失败，0 错误，0 跳过 |
+| 服务端 pytest | 28 项通过，0 失败 |
+| Android Debug APK | 构建成功 |
+| Android Release APK | 构建成功；产物未签名，正式签名未配置 |
+| Android Lint | 0 错误；7 项依赖版本更新提示 |
+| Alembic | 空库升级成功；当前为 `0002_create_upload_sessions (head)`；无新升级操作 |
 | Release 明文网络 | 未启用 |
-| 仓库密钥扫描 | 待本批重新扫描 |
+| 仓库密钥模式扫描 | 0 个匹配文件 |
 
 当前测试 APK 路径：
 
 `android/app/build/outputs/apk/debug/app-debug.apk`
 
 说明：构建产物不提交到 Git，需在本地重新构建。
+
+本次验证仅覆盖本地 JVM、构建、Lint、pytest、SQLite 与 Alembic；未执行 OPPO A1i 真机测试，也未进行生产部署或生产 PostgreSQL 验证。
 
 ## 4. 当前尚未完成的关键能力
 
