@@ -191,7 +191,7 @@ import mockwebserver3.MockWebServer
 
 | Call | Method | Target | Required payload |
 |---|---|---|---|
-| Create/resume | `POST` | `/api/uploads/create-or-resume` | JSON contains `project_id`, `device_id`, `idempotency_key`, `total_size`, and `file_hash`; `Content-Type` begins with `application/json` |
+| Create/resume | `POST` | `/api/uploads/create-or-resume` | JSON contains `device_id`, `idempotency_key`, `content_sha256`, `total_size`, `original_filename`, and `content_type`; `Content-Type` begins with `application/json` |
 | Status | `GET` | `/api/uploads/upload-1` | no request body |
 | Chunk | `PUT` | `/api/uploads/upload-1/chunks` | `Upload-Offset: 0`; body equals the supplied binary bytes |
 | Complete | `POST` | `/api/uploads/upload-1/complete` | empty body |
