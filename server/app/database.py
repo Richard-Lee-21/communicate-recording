@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from typing import Any
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -25,7 +27,22 @@ def build_engine(url: str | None = None) -> AsyncEngine:
     connect_args: dict[str, bool] = {}
     if database_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
-    return create_async_engine(database_url, echo=False, connect_args=connect_args)
+    async_engine = create_async_engine(database_url, echo=False, connect_args=connect_args)
+
+    if database_url.startswith("sqlite"):
+
+        @event.listens_for(async_engine.sync_engine, "connect")
+        def _enable_sqlite_foreign_keys(
+            dbapi_connection: Any,
+            _connection_record: Any,
+        ) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys=ON")
+            finally:
+                cursor.close()
+
+    return async_engine
 
 
 engine = build_engine()

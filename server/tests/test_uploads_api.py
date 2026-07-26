@@ -11,13 +11,12 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
-    create_async_engine,
 )
 
 from alembic.config import Config
 from alembic import command
 from app.config import Settings, get_settings
-from app.database import Base, get_db, get_session
+from app.database import Base, build_engine, get_db, get_session
 from app.main import create_app
 from app.models.device import Device
 from app.models.upload import UploadSession, UploadStatus
@@ -36,7 +35,7 @@ async def setup_test_env(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, asy
         MAX_CHUNK_SIZE_BYTES=128,  # 128 bytes chunk limit for testing
     )
 
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    engine = build_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

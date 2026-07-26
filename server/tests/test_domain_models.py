@@ -4,13 +4,13 @@ from datetime import datetime, timezone
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 import app.models  # noqa: F401
-from app.database import Base
+from app.database import Base, build_engine
 from app.models import Contact, ContactStatus, Device, Project, ProjectStatus, Teacher, TeacherBinding
 
 
@@ -23,9 +23,39 @@ async def test_metadata_registration() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sqlite_engine_enforces_foreign_keys() -> None:
+    """Every SQLite connection must reject rows that reference missing parents."""
+    engine = build_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.connect() as connection:
+            enabled = await connection.scalar(text("PRAGMA foreign_keys"))
+        assert enabled == 1
+
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with session_factory() as session:
+            session.add(
+                Contact(
+                    project_id=uuid.uuid4(),
+                    name="Orphan contact",
+                    phone_number="13800138001",
+                    queue_order=0,
+                    status=ContactStatus.ACTIVE,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                await session.commit()
+            await session.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_contact_phone_uniqueness_within_project_and_allowance_across_projects() -> None:
     """Verify phone uniqueness within a project and allowance across different projects using temporary SQLite."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    engine = build_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -78,7 +108,7 @@ async def test_contact_phone_uniqueness_within_project_and_allowance_across_proj
 @pytest.mark.asyncio
 async def test_domain_model_creation_defaults_and_relationships() -> None:
     """Verify UUID generation, UTC timestamps, statuses, and relationships."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    engine = build_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -155,7 +185,7 @@ async def test_domain_model_creation_defaults_and_relationships() -> None:
 
 @pytest.mark.asyncio
 async def test_only_one_active_binding_per_teacher_and_device() -> None:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    engine = build_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
