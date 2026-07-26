@@ -5,9 +5,11 @@ import hashlib
 import os
 from pathlib import Path
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -20,6 +22,8 @@ from app.database import Base, build_engine, get_db, get_session
 from app.main import create_app
 from app.models.device import Device
 from app.models.upload import UploadSession, UploadStatus
+from app.schemas.upload import UploadSessionCreate
+from app.services.upload_service import create_or_resume_session
 
 
 @pytest.fixture
@@ -100,6 +104,40 @@ async def test_create_upload_session(setup_test_env) -> None:
     assert data["content_type"] == "audio/wav"
     assert "id" in data
     assert data["completed_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_upload_session_success(setup_test_env) -> None:
+    client, _, device, _ = setup_test_env
+    payload = {
+        "device_id": str(device.id),
+        "idempotency_key": "d" * 64,
+        "content_sha256": "3" * 64,
+        "total_size": 321,
+        "original_filename": "status.wav",
+        "content_type": "audio/wav",
+    }
+
+    create_response = await client.post("/api/uploads/create-or-resume", json=payload)
+    assert create_response.status_code == 201
+    upload_id = create_response.json()["id"]
+
+    response = await client.get(f"/api/uploads/{upload_id}")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["id"] == upload_id
+    assert data["status"] == "PENDING"
+    assert data["received_bytes"] == 0
+    for field in (
+        "device_id",
+        "idempotency_key",
+        "content_sha256",
+        "total_size",
+        "original_filename",
+        "content_type",
+    ):
+        assert data[field] == payload[field]
 
 
 @pytest.mark.asyncio
@@ -203,13 +241,14 @@ async def test_unknown_device_or_session(setup_test_env) -> None:
 
 @pytest.mark.asyncio
 async def test_sequential_chunks(setup_test_env) -> None:
-    client, _, device, _ = setup_test_env
+    client, _, device, settings = setup_test_env
+    file_content = (b"A" * 30) + (b"B" * 30)
 
     payload = {
         "device_id": str(device.id),
         "idempotency_key": "5" * 64,
-        "content_sha256": "e" * 64,
-        "total_size": 60,
+        "content_sha256": hashlib.sha256(file_content).hexdigest(),
+        "total_size": len(file_content),
         "original_filename": "seq.wav",
         "content_type": "audio/wav",
     }
@@ -234,6 +273,53 @@ async def test_sequential_chunks(setup_test_env) -> None:
     )
     assert res_c2.status_code == 200
     assert res_c2.json()["received_bytes"] == 60
+
+    res_complete = await client.post(f"/api/uploads/{upload_id}/complete")
+    assert res_complete.status_code == 200
+    assert res_complete.json()["status"] == "COMPLETED"
+    assert (Path(settings.UPLOAD_DIR) / f"{upload_id}.bin").read_bytes() == file_content
+
+
+@pytest.mark.asyncio
+async def test_create_or_resume_recovers_from_unique_key_race() -> None:
+    device_id = uuid.uuid4()
+    payload = UploadSessionCreate(
+        device_id=device_id,
+        idempotency_key="e" * 64,
+        content_sha256="4" * 64,
+        total_size=42,
+        original_filename="race.wav",
+        content_type="audio/wav",
+    )
+    concurrent_session = UploadSession(
+        id=uuid.uuid4(),
+        device_id=device_id,
+        idempotency_key=payload.idempotency_key,
+        content_sha256=payload.content_sha256,
+        total_size=payload.total_size,
+        received_bytes=0,
+        original_filename=payload.original_filename,
+        content_type=payload.content_type,
+        status=UploadStatus.PENDING,
+    )
+    first_result = MagicMock()
+    first_result.scalar_one_or_none.return_value = None
+    second_result = MagicMock()
+    second_result.scalar_one_or_none.return_value = concurrent_session
+    db = MagicMock(spec=AsyncSession)
+    db.get = AsyncMock(return_value=Device(id=device_id, device_key="race-device", name="Race"))
+    db.execute = AsyncMock(side_effect=[first_result, second_result])
+    db.commit = AsyncMock(
+        side_effect=IntegrityError("insert", {}, Exception("duplicate"))
+    )
+    db.rollback = AsyncMock()
+
+    returned, created = await create_or_resume_session(db, Settings(), payload)
+
+    assert returned is concurrent_session
+    assert created is False
+    db.rollback.assert_awaited_once()
+    assert db.execute.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -488,5 +574,6 @@ def test_alembic_0002_migration_up_down(
         command.upgrade(config, "head")
         command.downgrade(config, "0001_initial_domain_models")
         command.upgrade(config, "head")
+        command.check(config)
     finally:
         get_settings.cache_clear()

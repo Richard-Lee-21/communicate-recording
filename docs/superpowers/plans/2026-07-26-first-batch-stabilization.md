@@ -343,7 +343,7 @@ git commit -m "fix(server): enforce SQLite foreign keys"
 
 ```python
 file_content = (b"A" * 30) + (b"B" * 30)
-file_hash = hashlib.sha256(file_content).hexdigest()
+content_sha256 = hashlib.sha256(file_content).hexdigest()
 ```
 
 - [ ] Create the session with `total_size == len(file_content)` and the real hash.
@@ -364,7 +364,7 @@ file_hash = hashlib.sha256(file_content).hexdigest()
   - `rollback` succeeds;
   - second `execute(...).scalar_one_or_none()` returns a concurrent matching `UploadSession`.
 
-- [ ] Call `create_or_resume_session` directly with a fixed request and timestamp.
+- [ ] Call `create_or_resume_session` directly with a fixed request and settings object.
 
 - [ ] Assert the returned object is the concurrent session, `created is False`, `rollback` was awaited once, and `execute` was awaited twice.
 
