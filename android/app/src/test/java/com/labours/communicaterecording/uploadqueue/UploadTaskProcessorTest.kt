@@ -323,6 +323,41 @@ class UploadTaskProcessorTest {
         assertEquals(2_621_440L, updatedTask.confirmedOffset)
     }
 
+    @Test
+    fun `offset mismatch followed by transient status failure schedules retry`() = runBlocking {
+        fakeApi.simulateOffsetMismatchOnFirstChunk = true
+        fakeApi.offsetMismatchExpectedOffset = 1_048_576L
+        fakeApi.statusExceptionAfterOffsetMismatch = UploadApiException(
+            message = "Server error",
+            statusCode = 503,
+            isRetryable = true,
+        )
+
+        val task = createUploadingTask(totalSize = 2_621_440L)
+        repository.enqueue(task.copy(status = UploadTaskStatus.PENDING))
+        val claimedTask = repository.claimNextReady(nowEpochMs = 1000L)!!
+
+        val result = processor.processTask(claimedTask)
+
+        assertEquals(ProcessResult.RETRY_SCHEDULED, result)
+        val stored = repository.getTaskById(idempotencyKey)!!
+        assertEquals(UploadTaskStatus.RETRY_WAIT, stored.status)
+        assertEquals("Server error", stored.lastError)
+    }
+
+    @Test
+    fun `final short chunk uses remaining byte count`() = runBlocking {
+        val task = createUploadingTask(totalSize = 1_048_576L + 17L)
+        repository.enqueue(task.copy(status = UploadTaskStatus.PENDING))
+        val claimedTask = repository.claimNextReady(nowEpochMs = 1000L)!!
+
+        val result = processor.processTask(claimedTask)
+
+        assertEquals(ProcessResult.COMPLETED, result)
+        assertTrue(fakeApi.completeCalled)
+        assertEquals(listOf(1_048_576, 17), fakeApi.uploadedChunkSizes)
+    }
+
     // Fakes for tests
 
     private class FakeResumableUploadApi : ResumableUploadApi {
@@ -335,6 +370,8 @@ class UploadTaskProcessorTest {
         var shouldThrowCancellationOnComplete = false
         var simulateOffsetMismatchOnFirstChunk = false
         var offsetMismatchExpectedOffset: Long = 0L
+        var statusExceptionAfterOffsetMismatch: Exception? = null
+        val uploadedChunkSizes = mutableListOf<Int>()
         var customCreateOrResumeSession: ServerUploadSession? = null
         var customChunkResponse: ServerUploadSession? = null
         var customCompleteResponse: ServerUploadSession? = null
@@ -376,6 +413,10 @@ class UploadTaskProcessorTest {
         }
 
         override suspend fun getStatus(baseUrl: String, uploadId: String): ServerUploadSession {
+            statusExceptionAfterOffsetMismatch?.let { exception ->
+                statusExceptionAfterOffsetMismatch = null
+                throw exception
+            }
             return sessions[uploadId] ?: throw UploadApiException("Not found", statusCode = 404, isRetryable = false)
         }
 
@@ -420,6 +461,7 @@ class UploadTaskProcessorTest {
                 return customChunkResponse!!
             }
 
+            uploadedChunkSizes += chunkData.size
             val newBytes = current.receivedBytes + chunkData.size
             val updated = current.copy(
                 receivedBytes = newBytes,

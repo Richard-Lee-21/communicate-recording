@@ -165,32 +165,55 @@ class UploadTaskProcessor(
                         } catch (_: Exception) {}
                         stream = null
 
+                        val statusSession = try {
+                            api.getStatus(baseUrl, serverUploadId)
+                        } catch (statusEx: CancellationException) {
+                            throw statusEx
+                        } catch (statusEx: UploadApiException) {
+                            return@withContext handleApiException(task, statusEx, now)
+                        } catch (statusEx: IOException) {
+                            return@withContext handleRetryableError(task, "Network error", now)
+                        } catch (statusEx: Exception) {
+                            return@withContext handlePermanentError(
+                                task,
+                                "Failed to query session during reconciliation",
+                                now,
+                            )
+                        }
+
                         try {
-                            val statusSession = api.getStatus(baseUrl, serverUploadId)
                             validateSession(statusSession, deviceUuid, task, serverUploadId)
-                            if (statusSession.isCompleted) {
-                                repository.markCompleted(idempotencyKey = task.idempotencyKey, nowEpochMs = now)
-                                return@withContext ProcessResult.COMPLETED
-                            }
-                            val serverOffset = statusSession.receivedBytes
-                            if (serverOffset in 0..task.totalSize) {
-                                currentOffset = serverOffset
-                                repository.updateProgress(
-                                    idempotencyKey = task.idempotencyKey,
-                                    serverUploadId = serverUploadId,
-                                    confirmedOffset = currentOffset,
-                                    nowEpochMs = now,
-                                )
-                                stream = contentSource.openStream(task.contentUri, currentOffset)
-                                continue
-                            } else {
-                                return@withContext handlePermanentError(task, "Invalid server offset during reconciliation", now)
-                            }
                         } catch (statusEx: CancellationException) {
                             throw statusEx
                         } catch (statusEx: Exception) {
-                            return@withContext handleApiException(task, e, now)
+                            return@withContext handlePermanentError(task, "Invalid session during reconciliation", now)
                         }
+
+                        if (statusSession.isCompleted) {
+                            repository.markCompleted(idempotencyKey = task.idempotencyKey, nowEpochMs = now)
+                            return@withContext ProcessResult.COMPLETED
+                        }
+
+                        val serverOffset = statusSession.receivedBytes
+                        if (serverOffset !in 0..task.totalSize) {
+                            return@withContext handlePermanentError(task, "Invalid server offset during reconciliation", now)
+                        }
+
+                        currentOffset = serverOffset
+                        repository.updateProgress(
+                            idempotencyKey = task.idempotencyKey,
+                            serverUploadId = serverUploadId,
+                            confirmedOffset = currentOffset,
+                            nowEpochMs = now,
+                        )
+                        stream = try {
+                            contentSource.openStream(task.contentUri, currentOffset)
+                        } catch (streamEx: CancellationException) {
+                            throw streamEx
+                        } catch (streamEx: Exception) {
+                            return@withContext handlePermanentError(task, "Content inaccessible or truncated", now)
+                        }
+                        continue
                     } else {
                         return@withContext handleApiException(task, e, now)
                     }
