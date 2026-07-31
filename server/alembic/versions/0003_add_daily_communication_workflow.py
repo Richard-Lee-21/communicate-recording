@@ -1,6 +1,6 @@
 """add daily communication workflow
 
-Revision ID: 0003_add_daily_communication_workflow
+Revision ID: 0003_daily_communication
 Revises: 0002_create_upload_sessions
 Create Date: 2026-07-31 12:15:00.000000
 """
@@ -12,7 +12,7 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-revision: str = "0003_add_daily_communication_workflow"
+revision: str = "0003_daily_communication"
 down_revision: Union[str, None] = "0002_create_upload_sessions"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

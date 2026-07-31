@@ -94,11 +94,13 @@ class CommunicationRoundStart(BaseModel):
 class CommunicationRoundEnd(BaseModel):
     """Teacher-confirmed result for the round being ended."""
 
-    result: str
+    result: str | None = None
 
     @field_validator("result")
     @classmethod
-    def validate_result(cls, value: str) -> str:
+    def validate_result(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         trimmed = value.strip()
         if not trimmed:
             raise ValueError("result must not be blank")

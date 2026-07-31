@@ -53,11 +53,11 @@ async def test_end_requires_separate_manual_start_for_next_contact(
 
     ended = await client.post(
         f"/api/communication-rounds/{started.json()['id']}/end",
-        json={"result": "CONNECTED"},
+        json={},
     )
     assert ended.status_code == 200
     assert ended.json()["status"] == "COMPLETED"
-    assert ended.json()["result"] == "CONNECTED"
+    assert ended.json()["result"] is None
 
     refreshed = await client.get(f"/api/daily-lists/{daily_list['id']}")
     assert refreshed.status_code == 200

@@ -283,7 +283,7 @@ async def start_round(
 async def end_round(
     db: AsyncSession,
     round_id: uuid.UUID,
-    result: str,
+    result: str | None,
 ) -> dict[str, object]:
     """End one active round; never starts or selects another contact."""
     round_ = await db.get(CommunicationRound, round_id)

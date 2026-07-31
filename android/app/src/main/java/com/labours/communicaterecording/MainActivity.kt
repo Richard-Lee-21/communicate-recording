@@ -186,8 +186,7 @@ class MainActivity : ComponentActivity() {
             try {
                 dailyCommunicationApi.endRound(
                     baseUrl = connection.baseUrl,
-                    roundId = roundId,
-                    result = "CONNECTED"
+                    roundId = roundId
                 )
                 loadDailyList(connection)
             } catch (exception: Exception) {

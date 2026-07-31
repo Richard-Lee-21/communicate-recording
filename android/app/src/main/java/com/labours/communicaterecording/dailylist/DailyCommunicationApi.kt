@@ -61,10 +61,9 @@ class DailyCommunicationApi(
 
     suspend fun endRound(
         baseUrl: String,
-        roundId: String,
-        result: String
+        roundId: String
     ): CommunicationRoundRecord = withContext(Dispatchers.IO) {
-        val body = gson.toJson(mapOf("result" to result))
+        val body = gson.toJson(emptyMap<String, String>())
             .toRequestBody(JSON_MEDIA_TYPE)
         val request = Request.Builder()
             .url(buildUrl(baseUrl, "api/communication-rounds/$roundId/end"))

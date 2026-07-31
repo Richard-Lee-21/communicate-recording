@@ -3,6 +3,8 @@
 from datetime import date, datetime, timezone
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -27,6 +29,12 @@ def test_daily_communication_tables_are_registered() -> None:
         "daily_communication_items",
         "communication_rounds",
     }.issubset(Base.metadata.tables)
+
+
+def test_alembic_revision_ids_fit_default_version_column() -> None:
+    """Every revision ID must fit Alembic's default 32-character column."""
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    assert all(len(revision.revision) <= 32 for revision in scripts.walk_revisions())
 
 
 @pytest.mark.asyncio

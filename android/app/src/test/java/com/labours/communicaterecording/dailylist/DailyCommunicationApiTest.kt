@@ -75,8 +75,7 @@ class DailyCommunicationApiTest {
 
         val ended = api.endRound(
             baseUrl = server.url("/").toString(),
-            roundId = started.id,
-            result = "CONNECTED"
+            roundId = started.id
         )
         assertEquals("COMPLETED", ended.status)
         assertEquals("2026-07-31T10:30:00Z", ended.endedAt)
@@ -92,7 +91,7 @@ class DailyCommunicationApiTest {
         val endRequest = server.takeRequest()
         assertEquals("/api/communication-rounds/round-1/end", endRequest.target)
         val endJson = JsonParser.parseString(endRequest.body!!.utf8()).asJsonObject
-        assertEquals("CONNECTED", endJson["result"].asString)
+        assertTrue(!endJson.has("result"))
     }
 
     @Test

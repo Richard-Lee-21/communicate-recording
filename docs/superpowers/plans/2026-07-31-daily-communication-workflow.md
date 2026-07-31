@@ -8,6 +8,8 @@
 
 **Tech Stack:** Python 3.11+、FastAPI、SQLAlchemy 2、Alembic、pytest；Kotlin、Jetpack Compose、JUnit 4、OkHttp/Gson。
 
+**实施状态（2026-07-31）：** Task 1-4 已完成；Task 5 的设备 UUID API 客户端和 Task 6 的界面已完成并经过 RED/GREEN 验证。独立审查发现认证授权、项目成员关系、并发建单、Android Room/Repository 离线恢复仍是进入真实业务前的阻断项，因此本计划尚未全部完成，不能标记为可交付。
+
 ## Global Constraints
 
 - 当天名单只能由项目经理按日期创建、增删、排序和分配；老师不能修改名单内容和顺序。
