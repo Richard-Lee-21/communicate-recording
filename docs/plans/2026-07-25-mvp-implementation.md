@@ -1,6 +1,8 @@
 # 沟通记录系统 MVP 实施计划
 
 > **文档定位：** 本文描述目标愿景和计划范围，不代表当前代码已经实现这些能力。当前实现状态、已验证能力和后续优先级以 [`../PROJECT_STATUS_AND_ROADMAP.md`](../PROJECT_STATUS_AND_ROADMAP.md) 为准。
+>
+> **路线变更（2026-07-31）：** 本文原有里程碑已被“项目经理与老师的最小业务纵向闭环”路线替代，不再作为开发排期依据。新的角色边界、领域模型、矛盾处理和 V0-V7 计划见 [`../superpowers/specs/2026-07-31-labours-business-closed-loop-design.md`](../superpowers/specs/2026-07-31-labours-business-closed-loop-design.md)。
 
 ## 目标与固定约束
 
