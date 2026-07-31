@@ -22,6 +22,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.communication_round import CommunicationRound
+    from app.models.daily_communication import DailyCommunicationItem
     from app.models.project import Project
     from app.models.teacher import Teacher
 
@@ -100,4 +102,12 @@ class Contact(Base):
     assigned_teacher: Mapped[Teacher | None] = relationship(
         "Teacher",
         back_populates="assigned_contacts",
+    )
+    daily_communication_items: Mapped[list[DailyCommunicationItem]] = relationship(
+        "DailyCommunicationItem",
+        back_populates="contact",
+    )
+    communication_rounds: Mapped[list[CommunicationRound]] = relationship(
+        "CommunicationRound",
+        back_populates="contact",
     )

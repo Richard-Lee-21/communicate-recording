@@ -1,6 +1,12 @@
 """Domain models for Communicate Recording server."""
 
 from app.models.contact import Contact, ContactStatus
+from app.models.communication_round import (
+    CommunicationRound,
+    CommunicationRoundStatus,
+    CommunicationRoundType,
+)
+from app.models.daily_communication import DailyCommunicationItem, DailyCommunicationList
 from app.models.device import Device
 from app.models.project import Project, ProjectStatus
 from app.models.teacher import Teacher
@@ -10,6 +16,11 @@ from app.models.upload import UploadSession, UploadStatus
 __all__ = [
     "Contact",
     "ContactStatus",
+    "CommunicationRound",
+    "CommunicationRoundStatus",
+    "CommunicationRoundType",
+    "DailyCommunicationItem",
+    "DailyCommunicationList",
     "Device",
     "Project",
     "ProjectStatus",

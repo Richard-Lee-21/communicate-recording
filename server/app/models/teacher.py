@@ -12,7 +12,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.communication_round import CommunicationRound
     from app.models.contact import Contact
+    from app.models.daily_communication import DailyCommunicationList
     from app.models.teacher_binding import TeacherBinding
 
 
@@ -39,5 +41,13 @@ class Teacher(Base):
     )
     teacher_bindings: Mapped[list[TeacherBinding]] = relationship(
         "TeacherBinding",
+        back_populates="teacher",
+    )
+    daily_communication_lists: Mapped[list[DailyCommunicationList]] = relationship(
+        "DailyCommunicationList",
+        back_populates="teacher",
+    )
+    communication_rounds: Mapped[list[CommunicationRound]] = relationship(
+        "CommunicationRound",
         back_populates="teacher",
     )
