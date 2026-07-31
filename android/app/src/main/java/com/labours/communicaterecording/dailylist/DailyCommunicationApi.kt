@@ -34,11 +34,11 @@ class DailyCommunicationApi(
 ) {
     suspend fun getDailyList(
         baseUrl: String,
-        teacherId: String,
+        deviceId: String,
         businessDate: String
     ): DailyCommunicationUiState = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url(buildUrl(baseUrl, "api/teachers/$teacherId/daily-lists/$businessDate"))
+            .url(buildUrl(baseUrl, "api/devices/$deviceId/daily-lists/$businessDate"))
             .get()
             .build()
         val response = execute(request, DailyListDto::class.java)

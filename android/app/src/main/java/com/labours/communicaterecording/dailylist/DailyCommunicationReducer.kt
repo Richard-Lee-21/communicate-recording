@@ -29,6 +29,8 @@ fun reduceDailyCommunication(
                 }
             },
             activeContactId = null,
+            activeRoundId = null,
+            lastEndedContactId = activeContactId,
             isListOpen = true
         )
     }

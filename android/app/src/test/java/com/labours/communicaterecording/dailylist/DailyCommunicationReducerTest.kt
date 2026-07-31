@@ -41,6 +41,7 @@ class DailyCommunicationReducerTest {
         )
 
         assertNull(endedState.activeContactId)
+        assertEquals("contact-1", endedState.lastEndedContactId)
         assertTrue(endedState.isListOpen)
         assertEquals(1, endedState.items.first().completedRoundCount)
         assertEquals(

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import (
 
 from app.database import Base, get_db, get_session
 from app.main import create_app
-from app.models import Contact, Project, Teacher
+from app.models import Contact, Device, Project, Teacher, TeacherBinding
 
 
 @pytest.fixture
@@ -185,3 +185,43 @@ async def test_create_daily_list_rejects_contact_from_another_project(
     assert response.json() == {
         "detail": "All contacts must belong to the requested project"
     }
+
+
+@pytest.mark.asyncio
+async def test_bound_device_can_load_its_teacher_daily_list(
+    api_context: tuple[AsyncClient, async_sessionmaker[AsyncSession]],
+) -> None:
+    """A work phone resolves today's list through its active teacher binding."""
+    client, session_factory = api_context
+    project, teacher, contacts = await seed_project(session_factory)
+    created = await client.post(
+        f"/api/projects/{project.id}/daily-lists",
+        json={
+            "teacher_id": str(teacher.id),
+            "business_date": "2026-07-31",
+            "created_by": "项目经理王",
+            "contact_ids": [str(contact.id) for contact in contacts],
+        },
+    )
+    assert created.status_code == 201
+
+    async with session_factory() as session:
+        device = Device(device_key="oppo-a1i-001", name="工作机")
+        session.add(device)
+        await session.flush()
+        session.add(
+            TeacherBinding(
+                project_id=project.id,
+                teacher_id=teacher.id,
+                device_id=device.id,
+            )
+        )
+        await session.commit()
+        device_id = device.id
+
+    response = await client.get(
+        f"/api/devices/{device_id}/daily-lists/2026-07-31"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == created.json()["id"]

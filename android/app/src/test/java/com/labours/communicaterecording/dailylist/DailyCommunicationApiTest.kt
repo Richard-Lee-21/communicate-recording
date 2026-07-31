@@ -34,7 +34,7 @@ class DailyCommunicationApiTest {
 
         val state = api.getDailyList(
             baseUrl = server.url("/").toString(),
-            teacherId = "teacher-1",
+            deviceId = "device-1",
             businessDate = "2026-07-31"
         )
 
@@ -49,7 +49,7 @@ class DailyCommunicationApiTest {
         val request = server.takeRequest()
         assertEquals("GET", request.method)
         assertEquals(
-            "/api/teachers/teacher-1/daily-lists/2026-07-31",
+            "/api/devices/device-1/daily-lists/2026-07-31",
             request.target
         )
     }

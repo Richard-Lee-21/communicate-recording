@@ -122,3 +122,23 @@ async def get_teacher_daily_list(
     if daily_list is None:
         raise HTTPException(status_code=404, detail="Daily communication list not found")
     return daily_list
+
+
+@router.get(
+    "/api/devices/{device_id}/daily-lists/{business_date}",
+    response_model=DailyCommunicationListResponse,
+)
+async def get_device_daily_list(
+    device_id: uuid.UUID,
+    business_date: date,
+    db: AsyncSession = Depends(get_db),
+) -> DailyCommunicationListResponse:
+    """Return a work phone's list using its active teacher binding."""
+    daily_list = await daily_communication_service.get_device_daily_list(
+        db,
+        device_id,
+        business_date,
+    )
+    if daily_list is None:
+        raise HTTPException(status_code=404, detail="Daily communication list not found")
+    return daily_list

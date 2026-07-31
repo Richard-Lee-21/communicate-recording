@@ -20,6 +20,7 @@ from app.models import (
     DailyCommunicationList,
     Project,
     Teacher,
+    TeacherBinding,
 )
 from app.schemas.daily_communication import DailyCommunicationListCreate
 
@@ -207,6 +208,28 @@ async def get_teacher_daily_list(
     """Return a teacher's list for one date."""
     stmt = _list_query().where(
         DailyCommunicationList.teacher_id == teacher_id,
+        DailyCommunicationList.business_date == business_date,
+    )
+    daily_list = (await db.execute(stmt)).scalar_one_or_none()
+    return build_list_response(daily_list) if daily_list is not None else None
+
+
+async def get_device_daily_list(
+    db: AsyncSession,
+    device_id: uuid.UUID,
+    business_date: date,
+) -> dict[str, object] | None:
+    """Resolve a work phone's list through its current teacher binding."""
+    binding_stmt = select(TeacherBinding).where(
+        TeacherBinding.device_id == device_id,
+        TeacherBinding.ended_at.is_(None),
+    )
+    binding = (await db.execute(binding_stmt)).scalar_one_or_none()
+    if binding is None:
+        return None
+    stmt = _list_query().where(
+        DailyCommunicationList.project_id == binding.project_id,
+        DailyCommunicationList.teacher_id == binding.teacher_id,
         DailyCommunicationList.business_date == business_date,
     )
     daily_list = (await db.execute(stmt)).scalar_one_or_none()
