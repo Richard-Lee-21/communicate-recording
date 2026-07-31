@@ -18,6 +18,7 @@ data class DailyCommunicationUiState(
     val listId: String,
     val items: List<DailyContactItem>,
     val activeContactId: String?,
+    val activeRoundId: String? = null,
     val isListOpen: Boolean
 ) {
     val communicatedContactCount: Int
