@@ -7,11 +7,14 @@ from typing import Any
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import (
     CommunicationRoundStatus,
+    CommunicationRound,
+    CommunicationRoundType,
     Contact,
     DailyCommunicationItem,
     DailyCommunicationList,
@@ -99,6 +102,23 @@ def build_list_response(daily_list: DailyCommunicationList) -> dict[str, object]
         "items": item_views,
         "communicated_contact_count": communicated_contact_count,
         "completed_round_count": completed_round_count,
+    }
+
+
+def build_round_response(round_: CommunicationRound) -> dict[str, object]:
+    """Build a stable UTC API representation for one communication round."""
+    return {
+        "id": round_.id,
+        "daily_list_id": round_.daily_list_id,
+        "daily_item_id": round_.daily_item_id,
+        "project_id": round_.project_id,
+        "contact_id": round_.contact_id,
+        "teacher_id": round_.teacher_id,
+        "round_type": round_.round_type,
+        "status": round_.status,
+        "started_at": _as_utc(round_.started_at),
+        "ended_at": _as_utc(round_.ended_at) if round_.ended_at is not None else None,
+        "result": round_.result,
     }
 
 
@@ -191,3 +211,68 @@ async def get_teacher_daily_list(
     )
     daily_list = (await db.execute(stmt)).scalar_one_or_none()
     return build_list_response(daily_list) if daily_list is not None else None
+
+
+async def start_round(
+    db: AsyncSession,
+    list_id: uuid.UUID,
+    item_id: uuid.UUID,
+    round_type: CommunicationRoundType,
+) -> dict[str, object]:
+    """Start a teacher-selected round without ending or selecting anything else."""
+    daily_list = await db.get(DailyCommunicationList, list_id)
+    if daily_list is None:
+        raise DailyListNotFoundError("Daily communication list not found")
+    item = await db.get(DailyCommunicationItem, item_id)
+    if item is None or item.daily_list_id != list_id:
+        raise DailyListNotFoundError("Daily communication item not found")
+
+    active_stmt = select(CommunicationRound.id).where(
+        CommunicationRound.teacher_id == daily_list.teacher_id,
+        CommunicationRound.status == CommunicationRoundStatus.ACTIVE,
+    )
+    if (await db.execute(active_stmt)).scalar_one_or_none() is not None:
+        raise DailyListConflictError(
+            "Teacher already has an active communication round"
+        )
+
+    round_ = CommunicationRound(
+        daily_list_id=daily_list.id,
+        daily_item_id=item.id,
+        project_id=daily_list.project_id,
+        contact_id=item.contact_id,
+        teacher_id=daily_list.teacher_id,
+        round_type=round_type,
+        status=CommunicationRoundStatus.ACTIVE,
+    )
+    db.add(round_)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise DailyListConflictError(
+            "Teacher already has an active communication round"
+        ) from exc
+    await db.refresh(round_)
+    return build_round_response(round_)
+
+
+async def end_round(
+    db: AsyncSession,
+    round_id: uuid.UUID,
+    result: str,
+) -> dict[str, object]:
+    """End one active round; never starts or selects another contact."""
+    round_ = await db.get(CommunicationRound, round_id)
+    if round_ is None:
+        raise DailyListNotFoundError("Communication round not found")
+    if round_.status == CommunicationRoundStatus.COMPLETED:
+        return build_round_response(round_)
+
+    round_.status = CommunicationRoundStatus.COMPLETED
+    round_.ended_at = datetime.now(timezone.utc)
+    round_.result = result
+    db.add(round_)
+    await db.commit()
+    await db.refresh(round_)
+    return build_round_response(round_)

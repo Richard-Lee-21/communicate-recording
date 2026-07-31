@@ -8,6 +8,11 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from app.models.communication_round import (
+    CommunicationRoundStatus,
+    CommunicationRoundType,
+)
+
 
 class DailyCommunicationItemStatus(str, enum.Enum):
     """Display status derived from communication rounds."""
@@ -78,3 +83,41 @@ class DailyCommunicationListResponse(BaseModel):
     items: list[DailyCommunicationItemResponse]
     communicated_contact_count: int
     completed_round_count: int
+
+
+class CommunicationRoundStart(BaseModel):
+    """Teacher-selected channel for a new communication round."""
+
+    round_type: CommunicationRoundType
+
+
+class CommunicationRoundEnd(BaseModel):
+    """Teacher-confirmed result for the round being ended."""
+
+    result: str
+
+    @field_validator("result")
+    @classmethod
+    def validate_result(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("result must not be blank")
+        if len(trimmed) > 64:
+            raise ValueError("result must not exceed 64 characters")
+        return trimmed
+
+
+class CommunicationRoundResponse(BaseModel):
+    """One explicitly started and ended communication round."""
+
+    id: uuid.UUID
+    daily_list_id: uuid.UUID
+    daily_item_id: uuid.UUID
+    project_id: uuid.UUID
+    contact_id: uuid.UUID
+    teacher_id: uuid.UUID
+    round_type: CommunicationRoundType
+    status: CommunicationRoundStatus
+    started_at: datetime
+    ended_at: datetime | None = None
+    result: str | None = None
