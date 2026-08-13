@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     SESSION_SECRET: str = "development-only-change-me"
     SESSION_TTL_SECONDS: int = 43200
     SESSION_COOKIE_NAME: str = "cr_session"
+    WEB_DIST_DIR: str = "../web/dist"
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

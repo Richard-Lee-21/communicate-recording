@@ -1,15 +1,22 @@
 # Communicate Recording Server
 
-## Local setup
+## Development
+
+Run the following in separate terminals, each starting at the repository root:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev,pg]"
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m alembic upgrade head
-.\.venv\Scripts\python.exe -m alembic current
-.\.venv\Scripts\python.exe -m alembic check
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+cd server
+python -m pip install -e ".[dev]"
+python -m alembic upgrade head
+$env:CR_INITIAL_PASSWORD='<enter locally>'
+python -m app.cli.create_user --username manager.test --role PROJECT_MANAGER
+python -m uvicorn app.main:app --reload
+```
+
+```powershell
+cd web
+npm install
+npm run dev
 ```
 
 The default database is local SQLite for development. The application enables
@@ -19,6 +26,29 @@ validating a production database.
 
 `GET /health` returns HTTP 200 only when the configured database accepts a
 simple query. Database failures return a non-sensitive HTTP 503 response.
+
+`CR_INITIAL_PASSWORD` is read only from the local process environment and is
+never included in a command argument, `.env` file, or command output. Use a
+unique secret value locally, then clear the variable when it is no longer
+needed. `WEB_DIST_DIR` defaults to `../web/dist`, resolved relative to the
+`server` working directory; when the directory is absent the server remains an
+API-only development server.
+
+## Production web build and serving
+
+```powershell
+cd web
+npm ci
+npm run build
+cd ..\server
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+FastAPI serves the generated `web/dist/index.html` for browser client routes
+and fingerprinted files under `/assets`. API routes are registered first, so an
+unknown `/api/*` URL remains a JSON 404 rather than returning the SPA. Asset
+responses are immutable-cacheable; `index.html` is served with `no-cache` so a
+new build is discovered promptly.
 
 ## Daily communication workflow
 
