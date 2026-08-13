@@ -101,3 +101,28 @@ Results: `10 passed in 3.64s`; `52 passed in 9.09s`.
 The full regression restoration also covers a 255-character project name, deterministic project-list ordering, and the successful `GET /api/projects/{id}` response contract. File-backed tests prove concurrent additions resolve as one `created` plus one `duplicate`, concurrent owner removals retain one active owner with the other result `forbidden`, and concurrent ends leave exactly one `PROJECT_ENDED` audit event.
 
 Migration recheck on a fresh SQLite database: `alembic upgrade head`, `alembic check`, and downgrade to `0004_web_authentication` all succeeded; `alembic check` reported `No new upgrade operations detected`.
+
+### Re-review fixes
+
+#### RED
+
+Command:
+
+```powershell
+cd server; python -m pytest tests/test_project_authorization.py -q
+```
+
+Result: `2 failed, 6 passed`. Instrumentation showed an outsider calling `remove_member` issued `UPDATE projects SET id=projects.id ...` before receiving `not_found`; the casefold add response returned the submitted alias `strasse` rather than the stored account username `straße`.
+
+#### GREEN
+
+Mutations now authorize project managers with the existing active-membership SQL path before serialization, acquire the cross-process project write lock only after authorization succeeds, and revalidate after that lock to close membership races. System administrators retain their explicit global correction path. The add-member route serializes `membership.user.username` after the service refreshes that relationship.
+
+Commands:
+
+```powershell
+cd server; python -m pytest tests/test_projects_api.py tests/test_project_authorization.py -q
+cd server; python -m pytest -q
+```
+
+Results: `11 passed in 3.87s`; `53 passed in 8.39s`. The file-backed concurrency tests remain green. No migration/schema change was required.

@@ -11,6 +11,7 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.database import Base, build_engine, get_db, get_session
@@ -182,6 +183,30 @@ async def test_member_lookup_uses_casefolded_username(harness: Harness) -> None:
     response = await owner_client.post(f"/api/projects/{project_id}/members", json={"username": "strasse"}, headers=csrf_headers(csrf))
     assert response.status_code == 201
     assert response.json()["user_id"] == str(candidate.id)
+    assert response.json()["username"] == "straße"
+    await owner_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_outsider_mutation_does_not_serialize_the_project(harness: Harness) -> None:
+    owner, owner_password = await add_user(harness, "owner")
+    outsider, outsider_password = await add_user(harness, "outsider")
+    owner_client, owner_csrf = await logged_in(harness, "owner", owner_password)
+    project_id = uuid.UUID((await owner_client.post("/api/projects", json={"name": "Private"}, headers=csrf_headers(owner_csrf))).json()["id"])
+    writes: list[str] = []
+
+    @event.listens_for(harness.session_factory.kw["bind"].sync_engine, "before_cursor_execute")
+    def capture_project_writes(_connection, _cursor, statement, _parameters, _context, _executemany) -> None:
+        if statement.lstrip().upper().startswith("UPDATE PROJECTS"):
+            writes.append(statement)
+
+    try:
+        async with harness.session_factory() as session:
+            assert await project_service.remove_member(session, project_id, owner.id, outsider) == "not_found"
+            await session.rollback()
+    finally:
+        event.remove(harness.session_factory.kw["bind"].sync_engine, "before_cursor_execute", capture_project_writes)
+    assert writes == []
     await owner_client.aclose()
 
 

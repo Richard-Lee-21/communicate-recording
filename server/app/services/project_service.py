@@ -81,6 +81,23 @@ async def _require_project_for_mutation(db: AsyncSession, project_id: uuid.UUID,
     return await get_project_by_id(db, project_id, actor)
 
 
+async def _authorize_project_mutation(
+    db: AsyncSession, project_id: uuid.UUID, actor: User
+) -> tuple[str, Project | None]:
+    """Authorize a lifecycle or membership mutation without mutating the project."""
+    project = await _require_project_for_mutation(db, project_id, actor)
+    if project is None:
+        return "not_found", None
+    if actor.role == UserRole.SYSTEM_ADMIN:
+        return "authorized", project
+    membership = await _actor_membership(db, project_id, actor)
+    if membership is None:
+        return "not_found", None
+    if membership.role != ProjectMembershipRole.OWNER:
+        return "forbidden", None
+    return "authorized", project
+
+
 async def _serialize_project_mutation(db: AsyncSession, project_id: uuid.UUID) -> bool:
     """Acquire a cross-process write lock for one project before mutation checks.
 
@@ -99,14 +116,14 @@ async def _serialize_project_mutation(db: AsyncSession, project_id: uuid.UUID) -
 
 async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, actor: User) -> tuple[str, ProjectMembership | None]:
     """Add or reactivate a manager membership after owner/admin authorization."""
+    authorization, project = await _authorize_project_mutation(db, project_id, actor)
+    if authorization != "authorized":
+        return authorization, None
     if not await _serialize_project_mutation(db, project_id):
         return "not_found", None
-    project = await _require_project_for_mutation(db, project_id, actor)
-    if project is None:
-        return "not_found", None
-    membership = await _actor_membership(db, project_id, actor)
-    if actor.role != UserRole.SYSTEM_ADMIN and (membership is None or membership.role != ProjectMembershipRole.OWNER):
-        return "forbidden", None
+    authorization, project = await _authorize_project_mutation(db, project_id, actor)
+    if authorization != "authorized":
+        return authorization, None
     candidate = (await db.execute(select(User).where(User.username_normalized == normalize_username(username)))).scalar_one_or_none()
     if candidate is None or not candidate.is_active or candidate.role != UserRole.PROJECT_MANAGER:
         return "invalid_candidate", None
@@ -134,19 +151,20 @@ async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, act
     db.add(record_audit_event(project_id=project_id, actor_user_id=actor.id, action="MEMBER_ADDED", target_type="USER", target_id=candidate.id, details_json={"role": ProjectMembershipRole.MANAGER.value}))
     await db.commit()
     await db.refresh(target)
+    await db.refresh(target, attribute_names=["user"])
     return "created", target
 
 
 async def remove_member(db: AsyncSession, project_id: uuid.UUID, user_id: uuid.UUID, actor: User) -> str:
     """Deactivate a membership while protecting owners and recording an audit event."""
+    authorization, project = await _authorize_project_mutation(db, project_id, actor)
+    if authorization != "authorized":
+        return authorization
     if not await _serialize_project_mutation(db, project_id):
         return "not_found"
-    project = await _require_project_for_mutation(db, project_id, actor)
-    if project is None:
-        return "not_found"
-    actor_membership = await _actor_membership(db, project_id, actor)
-    if actor.role != UserRole.SYSTEM_ADMIN and (actor_membership is None or actor_membership.role != ProjectMembershipRole.OWNER):
-        return "forbidden"
+    authorization, project = await _authorize_project_mutation(db, project_id, actor)
+    if authorization != "authorized":
+        return authorization
     active_owners = list(
         (
             await db.execute(
@@ -189,14 +207,14 @@ async def remove_member(db: AsyncSession, project_id: uuid.UUID, user_id: uuid.U
 
 async def end_project(db: AsyncSession, project_id: uuid.UUID, actor: User) -> tuple[str, Project | None]:
     """End an authorized owner/admin project idempotently and audit its first transition."""
+    authorization, project = await _authorize_project_mutation(db, project_id, actor)
+    if authorization != "authorized":
+        return authorization, None
     if not await _serialize_project_mutation(db, project_id):
         return "not_found", None
-    project = await _require_project_for_mutation(db, project_id, actor)
-    if project is None:
-        return "not_found", None
-    membership = await _actor_membership(db, project_id, actor)
-    if actor.role != UserRole.SYSTEM_ADMIN and (membership is None or membership.role != ProjectMembershipRole.OWNER):
-        return "forbidden", None
+    authorization, project = await _authorize_project_mutation(db, project_id, actor)
+    if authorization != "authorized":
+        return authorization, None
     ended_at = datetime.now(timezone.utc)
     transitioned = await db.execute(
         update(Project)

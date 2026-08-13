@@ -72,7 +72,7 @@ async def add_member(project_id: uuid.UUID, payload: ProjectMemberCreate, db: An
     if result == "duplicate":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Project membership already active")
     assert membership is not None
-    return ProjectMemberResponse(user_id=membership.user_id, username=payload.username.strip(), role=membership.role.value, is_active=membership.is_active)
+    return ProjectMemberResponse(user_id=membership.user_id, username=membership.user.username, role=membership.role.value, is_active=membership.is_active)
 
 
 @router.delete("/{project_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
