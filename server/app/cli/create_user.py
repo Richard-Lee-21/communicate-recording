@@ -8,6 +8,7 @@ import os
 import sys
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.models.auth import User, UserRole
 from app.security import hash_password
@@ -36,7 +37,11 @@ async def _create_user(username: str, role: UserRole, password: str) -> bool:
                     is_active=True,
                 )
             )
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                return False
         return True
     finally:
         await engine.dispose()

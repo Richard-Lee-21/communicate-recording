@@ -11,10 +11,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.config import Settings, get_settings
 from app.database import Base, get_db, get_session
 from app.main import create_app
 from app.models.auth import User, UserRole
-from app.security import hash_password, verify_password
+from app.security import build_csrf_token, hash_password, verify_password
 
 
 @dataclass
@@ -23,6 +24,7 @@ class AuthClient:
 
     client: AsyncClient
     session_factory: async_sessionmaker[AsyncSession]
+    app: object
 
 
 @pytest.fixture
@@ -42,7 +44,7 @@ async def auth_client() -> AsyncIterator[AuthClient]:
     app.dependency_overrides[get_db] = session_override
     app.dependency_overrides[get_session] = session_override
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        yield AuthClient(client=client, session_factory=session_factory)
+        yield AuthClient(client=client, session_factory=session_factory, app=app)
     await engine.dispose()
 
 
@@ -90,6 +92,49 @@ async def test_login_normalizes_username_sets_cookie_and_returns_csrf(auth_clien
     set_cookie = response.headers["set-cookie"]
     assert "HttpOnly" in set_cookie
     assert "SameSite=lax" in set_cookie
+
+
+@pytest.mark.asyncio
+async def test_login_sets_secure_session_cookie_for_production_settings(
+    auth_client: AuthClient,
+) -> None:
+    """Production settings cause the browser session cookie to include Secure."""
+    production_settings = Settings(
+        ENVIRONMENT="production",
+        SESSION_SECRET=secrets.token_urlsafe(32),
+    )
+    auth_client.app.dependency_overrides[get_settings] = lambda: production_settings
+    _, password = await add_user(auth_client)
+
+    response = await auth_client.client.post(
+        "/api/auth/login", json={"username": "manager.test", "password": password}
+    )
+
+    assert "Secure" in response.headers["set-cookie"]
+
+
+@pytest.mark.asyncio
+async def test_me_returns_current_user_and_session_derived_csrf_token(
+    auth_client: AuthClient,
+) -> None:
+    """A session-backed /me response returns its user and the matching CSRF value."""
+    _, password = await add_user(auth_client)
+    await auth_client.client.post(
+        "/api/auth/login", json={"username": "manager.test", "password": password}
+    )
+
+    response = await auth_client.client.get("/api/auth/me")
+
+    assert response.status_code == 200
+    assert response.json()["user"] == {
+        "id": response.json()["user"]["id"],
+        "username": "manager.test",
+        "role": "PROJECT_MANAGER",
+    }
+    assert response.json()["csrf_token"] == build_csrf_token(
+        auth_client.client.cookies["cr_session"],
+        Settings().SESSION_SECRET,
+    )
 
 
 @pytest.mark.asyncio
