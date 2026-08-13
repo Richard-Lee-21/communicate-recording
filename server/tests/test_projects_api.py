@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import secrets
 import uuid
+from datetime import datetime
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -63,6 +64,12 @@ def csrf_headers(token: str) -> dict[str, str]:
     return {"X-CSRF-Token": token}
 
 
+def assert_utc_timestamp(value: str) -> None:
+    assert value.endswith("Z") or value.endswith("+00:00")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    assert parsed.utcoffset() is not None
+
+
 @pytest.mark.asyncio
 async def test_projects_require_authentication_and_csrf(project_client: ProjectClient) -> None:
     assert (await project_client.client.get("/api/projects")).status_code == 401
@@ -72,6 +79,7 @@ async def test_projects_require_authentication_and_csrf(project_client: ProjectC
     created = await owner.post("/api/projects", json={"name": "  Alpha  "}, headers=csrf_headers(csrf))
     assert created.status_code == 201
     assert created.json()["name"] == "Alpha"
+    assert_utc_timestamp(created.json()["created_at"])
     await owner.aclose()
 
 
@@ -89,6 +97,8 @@ async def test_project_name_validation_and_lifecycle_are_owner_scoped(project_cl
     first_end = await owner.post(f"/api/projects/{project_id}/end", headers=csrf_headers(csrf))
     assert first_end.status_code == 200
     assert first_end.json()["status"] == "ENDED"
+    assert_utc_timestamp(first_end.json()["created_at"])
+    assert_utc_timestamp(first_end.json()["ended_at"])
     second_end = await owner.post(f"/api/projects/{project_id}/end", headers=csrf_headers(csrf))
     assert second_end.status_code == 200
     assert second_end.json()["ended_at"] == first_end.json()["ended_at"]
@@ -111,6 +121,7 @@ async def test_project_listing_order_and_get_contract(project_client: ProjectCli
     assert [project["id"] for project in projects] == [response.json()["id"] for response in created]
     fetched = await owner.get(f"/api/projects/{created[1].json()['id']}")
     assert fetched.status_code == 200
+    assert_utc_timestamp(fetched.json()["created_at"])
     assert fetched.json() == {
         "id": created[1].json()["id"],
         "name": "Second",

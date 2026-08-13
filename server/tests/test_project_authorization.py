@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import asyncio
 import secrets
 import uuid
+from datetime import timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -128,8 +129,46 @@ async def test_membership_validation_ownership_safety_and_audit_events(harness: 
         owner_membership = (await session.execute(select(ProjectMembership).where(ProjectMembership.project_id == uuid.UUID(project_id), ProjectMembership.user_id == owner_user.id))).scalar_one()
         assert owner_membership.role == ProjectMembershipRole.OWNER
         assert owner_membership.is_active is True
-        actions = (await session.execute(select(AuditEvent.action).where(AuditEvent.project_id == uuid.UUID(project_id)).order_by(AuditEvent.occurred_at))).scalars().all()
-    assert actions == ["PROJECT_CREATED", "MEMBER_ADDED", "MEMBER_REMOVED"]
+        events = (
+            await session.execute(
+                select(AuditEvent)
+                .where(AuditEvent.project_id == uuid.UUID(project_id))
+                .order_by(AuditEvent.occurred_at)
+            )
+        ).scalars().all()
+    assert [(event.action, event.details_json) for event in events] == [
+        (
+            "PROJECT_CREATED",
+            {"before": None, "after": {"name": "Audit", "status": "ACTIVE"}},
+        ),
+        (
+            "MEMBER_ADDED",
+            {
+                "before": None,
+                "after": {
+                    "user_id": str(manager_user.id),
+                    "username": "manager",
+                    "role": "MANAGER",
+                    "is_active": True,
+                },
+            },
+        ),
+        (
+            "MEMBER_REMOVED",
+            {
+                "before": {
+                    "user_id": str(manager_user.id),
+                    "role": "MANAGER",
+                    "is_active": True,
+                },
+                "after": {
+                    "user_id": str(manager_user.id),
+                    "role": "MANAGER",
+                    "is_active": False,
+                },
+            },
+        ),
+    ]
     for client in (owner, manager, admin):
         await client.aclose()
 
@@ -142,13 +181,100 @@ async def test_admin_can_view_all_and_end_with_audit(harness: Harness) -> None:
     admin, admin_csrf = await logged_in(harness, "admin", admin_password)
     project_id = (await owner.post("/api/projects", json={"name": "Admin"}, headers=csrf_headers(owner_csrf))).json()["id"]
     assert len((await admin.get("/api/projects")).json()) == 1
-    assert (await admin.post(f"/api/projects/{project_id}/end", headers=csrf_headers(admin_csrf))).status_code == 200
+    ended_response = await admin.post(f"/api/projects/{project_id}/end", headers=csrf_headers(admin_csrf))
+    assert ended_response.status_code == 200
     from app.models.audit_event import AuditEvent
     async with harness.session_factory() as session:
-        actions = (await session.execute(select(AuditEvent.action).where(AuditEvent.project_id == uuid.UUID(project_id)))).scalars().all()
-    assert actions == ["PROJECT_CREATED", "PROJECT_ENDED"]
+        events = (await session.execute(select(AuditEvent).where(AuditEvent.project_id == uuid.UUID(project_id)).order_by(AuditEvent.occurred_at))).scalars().all()
+    assert [(event.action, event.details_json) for event in events] == [
+        ("PROJECT_CREATED", {"before": None, "after": {"name": "Admin", "status": "ACTIVE"}}),
+        (
+            "PROJECT_ENDED",
+            {
+                "before": {"status": "ACTIVE", "ended_at": None},
+                "after": {
+                    "status": "ENDED",
+                    "ended_at": ended_response.json()["ended_at"].replace("Z", "+00:00"),
+                },
+            },
+        ),
+    ]
     await owner.aclose()
     await admin.aclose()
+
+
+@pytest.mark.asyncio
+async def test_only_admin_can_add_an_owner_to_repair_project_ownership(harness: Harness) -> None:
+    owner_user, owner_password = await add_user(harness, "owner")
+    repair_user, _ = await add_user(harness, "repair-owner")
+    admin_user, admin_password = await add_user(harness, "admin", role=UserRole.SYSTEM_ADMIN)
+    owner, owner_csrf = await logged_in(harness, "owner", owner_password)
+    admin, admin_csrf = await logged_in(harness, "admin", admin_password)
+    project_id = (await owner.post("/api/projects", json={"name": "Repair"}, headers=csrf_headers(owner_csrf))).json()["id"]
+
+    denied = await owner.post(
+        f"/api/projects/{project_id}/members",
+        json={"username": "repair-owner", "role": "OWNER"},
+        headers=csrf_headers(owner_csrf),
+    )
+    repaired = await admin.post(
+        f"/api/projects/{project_id}/members",
+        json={"username": "repair-owner", "role": "OWNER"},
+        headers=csrf_headers(admin_csrf),
+    )
+    removed_original = await admin.delete(
+        f"/api/projects/{project_id}/members/{owner_user.id}",
+        headers=csrf_headers(admin_csrf),
+    )
+
+    assert denied.status_code == 403
+    assert repaired.status_code == 201
+    assert repaired.json()["role"] == "OWNER"
+    assert removed_original.status_code == 204
+    async with harness.session_factory() as session:
+        active_owners = (
+            await session.execute(
+                select(ProjectMembership).where(
+                    ProjectMembership.project_id == uuid.UUID(project_id),
+                    ProjectMembership.role == ProjectMembershipRole.OWNER,
+                    ProjectMembership.is_active.is_(True),
+                )
+            )
+        ).scalars().all()
+    assert [membership.user_id for membership in active_owners] == [repair_user.id]
+    await owner.aclose()
+    await admin.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reactivated_member_audit_records_inactive_before_state(harness: Harness) -> None:
+    owner_user, owner_password = await add_user(harness, "owner")
+    manager_user, _ = await add_user(harness, "manager")
+    owner, owner_csrf = await logged_in(harness, "owner", owner_password)
+    project_id = uuid.UUID((await owner.post("/api/projects", json={"name": "Reactivate"}, headers=csrf_headers(owner_csrf))).json()["id"])
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "manager"}, headers=csrf_headers(owner_csrf))).status_code == 201
+    assert (await owner.delete(f"/api/projects/{project_id}/members/{manager_user.id}", headers=csrf_headers(owner_csrf))).status_code == 204
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "manager", "role": "MANAGER"}, headers=csrf_headers(owner_csrf))).status_code == 201
+
+    async with harness.session_factory() as session:
+        event = (
+            await session.execute(
+                select(AuditEvent)
+                .where(AuditEvent.project_id == project_id, AuditEvent.action == "MEMBER_ADDED")
+                .order_by(AuditEvent.occurred_at.desc())
+            )
+        ).scalars().first()
+    assert event is not None
+    assert event.details_json == {
+        "before": {"user_id": str(manager_user.id), "role": "MANAGER", "is_active": False},
+        "after": {
+            "user_id": str(manager_user.id),
+            "username": "manager",
+            "role": "MANAGER",
+            "is_active": True,
+        },
+    }
+    await owner.aclose()
 
 
 async def seed_file_backed_project(
@@ -220,8 +346,8 @@ async def test_file_backed_concurrent_member_add_returns_created_and_duplicate(t
         await session.refresh(manager)
     async with factory() as writer, factory() as first, factory() as second:
         await writer.execute(update(Project).where(Project.id == project.id).values(name=Project.name))
-        first_task = asyncio.create_task(project_service.add_member(first, project.id, "manager", admin))
-        second_task = asyncio.create_task(project_service.add_member(second, project.id, "manager", admin))
+        first_task = asyncio.create_task(project_service.add_member(first, project.id, "manager", ProjectMembershipRole.MANAGER, admin))
+        second_task = asyncio.create_task(project_service.add_member(second, project.id, "manager", ProjectMembershipRole.MANAGER, admin))
         await asyncio.sleep(0.05)
         await writer.commit()
         outcomes = await asyncio.gather(first_task, second_task)
@@ -261,3 +387,10 @@ async def test_concurrent_project_end_writes_one_audit_event(tmp_path) -> None:
         ended = await session.get(Project, project.id)
     assert len(events) == 1
     assert ended is not None and ended.status == ProjectStatus.ENDED
+    assert events[0].details_json == {
+        "before": {"status": "ACTIVE", "ended_at": None},
+        "after": {
+            "status": "ENDED",
+            "ended_at": ended.ended_at.replace(tzinfo=timezone.utc).isoformat(),
+        },
+    }

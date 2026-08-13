@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.models.project import ProjectStatus
+from app.models.project_membership import ProjectMembershipRole
 
 
 class ProjectCreate(BaseModel):
@@ -40,9 +41,20 @@ class ProjectResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @field_validator("created_at", "ended_at")
+    @classmethod
+    def normalize_utc_datetime(cls, value: datetime | None) -> datetime | None:
+        """Restore the UTC offset SQLite drops from timezone-aware columns."""
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
 
 class ProjectMemberCreate(BaseModel):
     username: str
+    role: ProjectMembershipRole = ProjectMembershipRole.MANAGER
 
     @field_validator("username")
     @classmethod

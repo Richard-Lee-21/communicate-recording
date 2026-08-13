@@ -24,6 +24,20 @@ SQLite foreign-key enforcement on every connection. Copy `.env.example` to
 `.env` and replace `DATABASE_URL` with a `postgresql+asyncpg://` URL when
 validating a production database.
 
+For PostgreSQL development and production preflight, install its driver with
+the test tooling and run the migration/test gate against the actual service:
+
+```powershell
+cd server
+python -m pip install -e ".[dev,pg]"
+$env:DATABASE_URL='postgresql+asyncpg://user:password@host:5432/dbname'
+python -m alembic upgrade head
+python -m alembic check
+python -m pytest -q
+```
+
+A production database must pass this preflight before the Web server starts.
+
 `GET /health` returns HTTP 200 only when the configured database accepts a
 simple query. Database failures return a non-sensitive HTTP 503 response.
 
@@ -78,6 +92,32 @@ device principals. They are development-only and must not be exposed to an
 untrusted network until role, project-scope, and device-credential checks are
 implemented.
 
+`ENABLE_LEGACY_UNAUTHENTICATED_DEVICE_API` defaults to enabled only for
+`ENVIRONMENT=development` or `test`. Production does not register either the
+legacy daily-communication router or upload router, so those URLs return JSON
+404 responses. Production rejects an explicit `true` value during startup.
+Android device APIs remain disabled in production until device-credential
+authentication is implemented.
+
+## Upgrading an existing database with projects
+
+Migration 0005 assigns every pre-existing project to the earliest active
+`SYSTEM_ADMIN`, falling back to the earliest active `PROJECT_MANAGER`. Use this
+staged upgrade so ownership is assigned to a securely-created account:
+
+```powershell
+cd server
+python -m alembic upgrade 0004_web_authentication
+$env:CR_INITIAL_PASSWORD='<enter locally>'
+python -m app.cli.create_user --username initial.admin --role SYSTEM_ADMIN
+Remove-Item Env:CR_INITIAL_PASSWORD
+python -m alembic upgrade head
+```
+
+If projects exist without an active user, 0005 stops instead of creating
+ownerless projects. Do not pass the initial password as a command argument or
+store it in `.env`.
+
 ## Deployment boundary
 
 Upload-session writes currently use a process-local `asyncio.Lock`. This is
@@ -87,7 +127,8 @@ treated as supported by the current implementation.
 
 The daily-list management surface is currently API/Swagger only; the Web
 project-manager UI and one-time binding-code flow are not implemented.
-Authentication, device ownership checks, production PostgreSQL validation,
-object storage, HTTPS, monitoring, backup, and restore procedures are not yet
+Device ownership checks, production PostgreSQL operational validation, object
+storage, HTTPS, monitoring, backup, and restore procedures are not yet
 implemented or verified. The current server is a development implementation,
-not a production deployment.
+not a production deployment; the documented database preflight is a mandatory
+gate, not a complete production-readiness claim.

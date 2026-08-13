@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
@@ -14,7 +15,7 @@ it('redirects anonymous users to login', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 401 })))
 
   render(
-    <MemoryRouter initialEntries={['/projects']}>
+    <QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/projects']}>
       <AuthProvider>
         <Routes>
           <Route path="/login" element={<CurrentPath />} />
@@ -23,7 +24,7 @@ it('redirects anonymous users to login', async () => {
           </Route>
         </Routes>
       </AuthProvider>
-    </MemoryRouter>,
+    </MemoryRouter></QueryClientProvider>,
   )
 
   expect(await screen.findByTestId('location')).toHaveTextContent('/login')
@@ -44,7 +45,7 @@ it('clears authenticated content and redirects after an API 401', async () => {
   )
 
   render(
-    <MemoryRouter initialEntries={['/projects']}>
+    <QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/projects']}>
       <AuthProvider>
         <Routes>
           <Route path="/login" element={<CurrentPath />} />
@@ -53,7 +54,7 @@ it('clears authenticated content and redirects after an API 401', async () => {
           </Route>
         </Routes>
       </AuthProvider>
-    </MemoryRouter>,
+    </MemoryRouter></QueryClientProvider>,
   )
 
   await user.click(await screen.findByRole('button', { name: 'refresh' }))

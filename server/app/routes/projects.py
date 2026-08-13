@@ -62,7 +62,9 @@ async def list_members(project_id: uuid.UUID, db: Annotated[AsyncSession, Depend
 
 @router.post("/{project_id}/members", response_model=ProjectMemberResponse, status_code=status.HTTP_201_CREATED)
 async def add_member(project_id: uuid.UUID, payload: ProjectMemberCreate, db: Annotated[AsyncSession, Depends(get_db)], _: Annotated[WebSession, Depends(require_csrf)], actor: Annotated[User, Depends(get_current_user)]) -> ProjectMemberResponse:
-    result, membership = await project_service.add_member(db, project_id, payload.username, actor)
+    result, membership = await project_service.add_member(
+        db, project_id, payload.username, payload.role, actor
+    )
     if result == "not_found":
         raise _not_found()
     if result == "forbidden":

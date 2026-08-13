@@ -11,7 +11,7 @@ function CurrentPath() { return <p data-testid="location">{useLocation().pathnam
 function session(username = 'manager.test') { return new Response(JSON.stringify({ user: { id: 'user-1', username, role: 'PROJECT_MANAGER' }, csrf_token: 'csrf' })) }
 function anonymous() { return new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 401 }) }
 function renderLogin() {
-  return render(<MemoryRouter initialEntries={['/login']}><AuthProvider><Routes><Route path="/login" element={<LoginPage />} /><Route path="/projects" element={<CurrentPath />} /></Routes></AuthProvider></MemoryRouter>)
+  return render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/login']}><AuthProvider><Routes><Route path="/login" element={<LoginPage />} /><Route path="/projects" element={<CurrentPath />} /></Routes></AuthProvider></MemoryRouter></QueryClientProvider>)
 }
 function renderApp(entries: string[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

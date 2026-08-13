@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiClient, ApiError, type ApiRequestOptions } from '../api/client'
 import type { AuthResponse, AuthUser } from '../api/types'
-import { queryClient } from '../app/queryClient'
+import { useQueryClient } from '@tanstack/react-query'
 
 type BootstrapState = 'loading' | 'ready' | 'error'
 
@@ -21,6 +21,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient()
   const clientRef = useRef<ApiClient | null>(null)
   if (!clientRef.current) clientRef.current = new ApiClient()
   const client = clientRef.current
@@ -35,7 +36,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     client.setCsrfToken(null)
     setUser(null)
     queryClient.clear()
-  }, [client])
+  }, [client, queryClient])
 
   useEffect(() => {
     const handler = (detail: string, path: string) => {

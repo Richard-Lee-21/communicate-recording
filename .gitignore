@@ -38,3 +38,6 @@ Thumbs.db
 
 # Local isolated development worktrees
 .worktrees/
+
+# Local agent execution evidence (never commit)
+.superpowers/sdd/

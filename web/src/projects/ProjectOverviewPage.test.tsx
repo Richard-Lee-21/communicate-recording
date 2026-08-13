@@ -32,6 +32,7 @@ describe('ProjectOverviewPage', () => {
     expect(await screen.findByRole('heading', { name: '项目总览' })).toBeInTheDocument()
     expect(await screen.findByText('Alpha')).toBeInTheDocument()
     expect(screen.getByText('进行中')).toBeInTheDocument()
+    expect(screen.getByText(/2026年8月13日 10:00/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '进入项目 Alpha' }))
     expect(await screen.findByTestId('location')).toHaveTextContent('/projects/alpha')
   })

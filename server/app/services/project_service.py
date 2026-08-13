@@ -35,7 +35,17 @@ async def create_project(db: AsyncSession, name: str, actor: User) -> Project:
     db.add(project)
     await db.flush()
     db.add(ProjectMembership(project_id=project.id, user_id=actor.id, role=ProjectMembershipRole.OWNER))
-    db.add(record_audit_event(project_id=project.id, actor_user_id=actor.id, action="PROJECT_CREATED", target_type="PROJECT", target_id=project.id))
+    db.add(record_audit_event(
+        project_id=project.id,
+        actor_user_id=actor.id,
+        action="PROJECT_CREATED",
+        target_type="PROJECT",
+        target_id=project.id,
+        details_json={
+            "before": None,
+            "after": {"name": project.name, "status": ProjectStatus.ACTIVE.value},
+        },
+    ))
     await db.commit()
     await db.refresh(project)
     return project
@@ -114,11 +124,19 @@ async def _serialize_project_mutation(db: AsyncSession, project_id: uuid.UUID) -
     return result.rowcount == 1
 
 
-async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, actor: User) -> tuple[str, ProjectMembership | None]:
+async def add_member(
+    db: AsyncSession,
+    project_id: uuid.UUID,
+    username: str,
+    role: ProjectMembershipRole,
+    actor: User,
+) -> tuple[str, ProjectMembership | None]:
     """Add or reactivate a manager membership after owner/admin authorization."""
     authorization, project = await _authorize_project_mutation(db, project_id, actor)
     if authorization != "authorized":
         return authorization, None
+    if role == ProjectMembershipRole.OWNER and actor.role != UserRole.SYSTEM_ADMIN:
+        return "forbidden", None
     if not await _serialize_project_mutation(db, project_id):
         return "not_found", None
     authorization, project = await _authorize_project_mutation(db, project_id, actor)
@@ -136,8 +154,13 @@ async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, act
     ).scalar_one_or_none()
     if target is not None and target.is_active:
         return "duplicate", None
+    before = None if target is None else {
+        "user_id": str(candidate.id),
+        "role": target.role.value,
+        "is_active": False,
+    }
     if target is None:
-        target = ProjectMembership(project_id=project_id, user_id=candidate.id, role=ProjectMembershipRole.MANAGER)
+        target = ProjectMembership(project_id=project_id, user_id=candidate.id, role=role)
         try:
             async with db.begin_nested():
                 db.add(target)
@@ -145,10 +168,25 @@ async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, act
         except IntegrityError:
             return "duplicate", None
     else:
-        target.role = ProjectMembershipRole.MANAGER
+        target.role = role
         target.is_active = True
         target.deactivated_at = None
-    db.add(record_audit_event(project_id=project_id, actor_user_id=actor.id, action="MEMBER_ADDED", target_type="USER", target_id=candidate.id, details_json={"role": ProjectMembershipRole.MANAGER.value}))
+    db.add(record_audit_event(
+        project_id=project_id,
+        actor_user_id=actor.id,
+        action="MEMBER_ADDED",
+        target_type="USER",
+        target_id=candidate.id,
+        details_json={
+            "before": before,
+            "after": {
+                "user_id": str(candidate.id),
+                "username": candidate.username,
+                "role": role.value,
+                "is_active": True,
+            },
+        },
+    ))
     await db.commit()
     await db.refresh(target)
     await db.refresh(target, attribute_names=["user"])
@@ -200,7 +238,21 @@ async def remove_member(db: AsyncSession, project_id: uuid.UUID, user_id: uuid.U
             return "forbidden"
     target.is_active = False
     target.deactivated_at = datetime.now(timezone.utc)
-    db.add(record_audit_event(project_id=project_id, actor_user_id=actor.id, action="MEMBER_REMOVED", target_type="USER", target_id=user_id))
+    membership_state = {
+        "user_id": str(user_id),
+        "role": target.role.value,
+    }
+    db.add(record_audit_event(
+        project_id=project_id,
+        actor_user_id=actor.id,
+        action="MEMBER_REMOVED",
+        target_type="USER",
+        target_id=user_id,
+        details_json={
+            "before": {**membership_state, "is_active": True},
+            "after": {**membership_state, "is_active": False},
+        },
+    ))
     await db.commit()
     return "removed"
 
@@ -225,7 +277,20 @@ async def end_project(db: AsyncSession, project_id: uuid.UUID, actor: User) -> t
     if transitioned.rowcount == 0:
         await db.refresh(project)
         return "ended", project
-    db.add(record_audit_event(project_id=project_id, actor_user_id=actor.id, action="PROJECT_ENDED", target_type="PROJECT", target_id=project_id))
+    db.add(record_audit_event(
+        project_id=project_id,
+        actor_user_id=actor.id,
+        action="PROJECT_ENDED",
+        target_type="PROJECT",
+        target_id=project_id,
+        details_json={
+            "before": {"status": ProjectStatus.ACTIVE.value, "ended_at": None},
+            "after": {
+                "status": ProjectStatus.ENDED.value,
+                "ended_at": ended_at.isoformat(),
+            },
+        },
+    ))
     await db.commit()
     await db.refresh(project)
     return "ended", project

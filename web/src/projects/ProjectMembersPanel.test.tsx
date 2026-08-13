@@ -6,11 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider } from '../auth/AuthProvider'
 import { ProjectMembersPanel } from './ProjectMembersPanel'
 
-function session() { return new Response(JSON.stringify({ user: { id: 'owner-1', username: 'owner', role: 'PROJECT_MANAGER' }, csrf_token: 'csrf-token' })) }
+function session(role = 'PROJECT_MANAGER') { return new Response(JSON.stringify({ user: { id: 'owner-1', username: 'owner', role }, csrf_token: 'csrf-token' })) }
 const memberList = [{ user_id: 'owner-1', username: 'owner', role: 'OWNER', is_active: true }, { user_id: 'manager-2', username: 'manager', role: 'MANAGER', is_active: true }]
-function renderMembers(actorRole: 'OWNER' | 'MANAGER') {
+function renderMembers(actorRole: 'OWNER' | 'MANAGER' | undefined, isSystemAdmin = false) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={queryClient}><MemoryRouter><AuthProvider><ProjectMembersPanel projectId="alpha" actorRole={actorRole} /></AuthProvider></MemoryRouter></QueryClientProvider>)
+  return render(<QueryClientProvider client={queryClient}><MemoryRouter><AuthProvider><ProjectMembersPanel projectId="alpha" actorRole={actorRole} isSystemAdmin={isSystemAdmin} /></AuthProvider></MemoryRouter></QueryClientProvider>)
 }
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -25,7 +25,7 @@ describe('ProjectMembersPanel', () => {
     await user.type(screen.getByLabelText('协作者用户名'), '  new.manager  ')
     await user.click(screen.getByRole('button', { name: '添加协作者' }))
     expect(await screen.findByText('new.manager')).toBeInTheDocument()
-    expect(fetchMock.mock.calls[2]![1]).toMatchObject({ method: 'POST', body: JSON.stringify({ username: 'new.manager' }) })
+    expect(fetchMock.mock.calls[2]![1]).toMatchObject({ method: 'POST', body: JSON.stringify({ username: 'new.manager', role: 'MANAGER' }) })
     expect((fetchMock.mock.calls[2]![1]!.headers as Headers).get('X-CSRF-Token')).toBe('csrf-token')
     await user.click(screen.getByRole('button', { name: '移除 manager' }))
     expect(fetchMock.mock.calls[4]![1]).toMatchObject({ method: 'DELETE' })
@@ -38,6 +38,26 @@ describe('ProjectMembersPanel', () => {
     expect(await screen.findByText('manager')).toBeInTheDocument()
     expect(screen.queryByLabelText('协作者用户名')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /移除/ })).not.toBeInTheDocument()
+  })
+
+  it('lets a system administrator choose owner when adding a repair membership', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(session('SYSTEM_ADMIN'))
+      .mockResolvedValueOnce(new Response(JSON.stringify(memberList)))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ user_id: 'new-owner', username: 'repair.owner', role: 'OWNER', is_active: true }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([...memberList, { user_id: 'new-owner', username: 'repair.owner', role: 'OWNER', is_active: true }])))
+    vi.stubGlobal('fetch', fetchMock)
+    renderMembers(undefined, true)
+    await screen.findByText('manager')
+    expect(screen.getByLabelText('成员角色')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('协作者用户名'), 'repair.owner')
+    await user.selectOptions(screen.getByLabelText('成员角色'), 'OWNER')
+    await user.click(screen.getByRole('button', { name: '添加项目成员' }))
+    expect(fetchMock.mock.calls[2]![1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ username: 'repair.owner', role: 'OWNER' }),
+    })
   })
 
   it('shows API detail errors in an alert', async () => {

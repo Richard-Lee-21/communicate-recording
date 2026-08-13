@@ -16,6 +16,11 @@ export interface ProjectMember {
   is_active: boolean
 }
 
+export interface ProjectMemberCreate {
+  username: string
+  role: 'OWNER' | 'MANAGER'
+}
+
 const projectsKey = ['projects'] as const
 const projectKey = (projectId: string) => ['projects', projectId] as const
 const membersKey = (projectId: string) => ['projects', projectId, 'members'] as const
@@ -48,7 +53,7 @@ export function useAddProjectMember(projectId: string) {
   const { apiRequest } = useAuth()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (username: string) => apiRequest<ProjectMember>(`/api/projects/${projectId}/members`, { method: 'POST', csrf: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) }),
+    mutationFn: (member: ProjectMemberCreate) => apiRequest<ProjectMember>(`/api/projects/${projectId}/members`, { method: 'POST', csrf: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(member) }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: membersKey(projectId) }),
   })
 }
