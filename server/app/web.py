@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Match
 from fastapi.staticfiles import StaticFiles
 
 
@@ -28,9 +29,52 @@ def install_web_routes(app: FastAPI, dist_dir: Path) -> None:
     assets_dir = dist_dir / "assets"
     if assets_dir.is_dir():
         app.mount("/assets", ImmutableStaticFiles(directory=assets_dir), name="web-assets")
+    else:
+        @app.api_route(
+            "/assets/{path:path}",
+            methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            include_in_schema=False,
+        )
+        async def missing_web_asset(path: str) -> JSONResponse:
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
-    @app.get("/{path:path}", include_in_schema=False)
-    async def web_app(path: str, request: Request) -> FileResponse:
-        if request.url.path == "/api" or request.url.path.startswith("/api/"):
-            raise HTTPException(status_code=404, detail="Not Found")
+    api_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+    @app.api_route("/api", methods=api_methods, include_in_schema=False)
+    @app.api_route(
+        "/api/{path:path}",
+        methods=api_methods,
+        include_in_schema=False,
+    )
+    async def unknown_api_route(request: Request, path: str = "") -> JSONResponse:
+        allowed_methods: set[str] = set()
+        routes = [
+            child
+            for route in app.routes
+            for child in getattr(getattr(route, "original_router", None), "routes", [route])
+        ]
+        for route in routes:
+            if getattr(route, "endpoint", None) is unknown_api_route:
+                continue
+            if not getattr(route, "path", "").startswith("/api"):
+                continue
+            match, _ = route.matches(request.scope)
+            if match is Match.PARTIAL:
+                allowed_methods.update(getattr(route, "methods", set()) or set())
+        if allowed_methods:
+            return JSONResponse(
+                status_code=405,
+                content={"detail": "Method Not Allowed"},
+                headers={"Allow": ", ".join(sorted(allowed_methods))},
+            )
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    async def web_app(path: str, request: Request) -> Response:
+        if request.method == "HEAD":
+            return Response(
+                status_code=200,
+                headers={"Cache-Control": "no-cache"},
+                media_type="text/html",
+            )
         return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
