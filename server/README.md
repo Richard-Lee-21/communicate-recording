@@ -55,8 +55,26 @@ cd web
 npm ci
 npm run build
 cd ..\server
+$env:ENVIRONMENT='production'
+$env:SESSION_SECRET='<inject-from-your-secret-manager>'
+$env:DATABASE_URL='postgresql+asyncpg://user:password@host:5432/dbname'
+$env:ENABLE_LEGACY_UNAUTHENTICATED_DEVICE_API='false'
+python -m alembic upgrade head
+python -m alembic check
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
+
+Generate `SESSION_SECRET` with a cryptographically secure generator and store it
+outside Git in the deployment platform's secret manager. The placeholder above
+means the environment value must be injected at deployment; do not use the
+literal placeholder or the development default. Supply `DATABASE_URL` through
+the same protected deployment configuration. The explicit legacy-API `false`
+value is defense in depth in addition to the production validation and router
+gate.
+
+Production session cookies include the `Secure` attribute. Terminate HTTPS at
+the application or a trusted reverse proxy/load balancer and ensure clients
+reach the site over HTTPS; browsers do not send Secure cookies over plain HTTP.
 
 FastAPI serves the generated `web/dist/index.html` for browser client routes
 and fingerprinted files under `/assets`. API routes are registered first, so an
