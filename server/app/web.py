@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
-from starlette.routing import Match
+from starlette.routing import Match, Route
 from fastapi.staticfiles import StaticFiles
 
 
@@ -20,6 +20,14 @@ class ImmutableStaticFiles(StaticFiles):
         return response
 
 
+class AnyMethodRoute(Route):
+    """A path route that dispatches every HTTP method to its endpoint."""
+
+    def __init__(self, path: str, endpoint: object) -> None:
+        super().__init__(path, endpoint, methods=["GET"])
+        self.methods = None
+
+
 def install_web_routes(app: FastAPI, dist_dir: Path) -> None:
     """Install static asset and client-route handlers when a web build exists."""
     index_file = dist_dir / "index.html"
@@ -30,23 +38,17 @@ def install_web_routes(app: FastAPI, dist_dir: Path) -> None:
     if assets_dir.is_dir():
         app.mount("/assets", ImmutableStaticFiles(directory=assets_dir), name="web-assets")
     else:
+        @app.api_route("/assets", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/assets/", methods=["GET", "HEAD"], include_in_schema=False)
         @app.api_route(
             "/assets/{path:path}",
             methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             include_in_schema=False,
         )
-        async def missing_web_asset(path: str) -> JSONResponse:
+        async def missing_web_asset(path: str = "") -> JSONResponse:
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
-    api_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-
-    @app.api_route("/api", methods=api_methods, include_in_schema=False)
-    @app.api_route(
-        "/api/{path:path}",
-        methods=api_methods,
-        include_in_schema=False,
-    )
-    async def unknown_api_route(request: Request, path: str = "") -> JSONResponse:
+    async def unknown_api_route(request: Request) -> JSONResponse:
         allowed_methods: set[str] = set()
         routes = [
             child
@@ -68,6 +70,13 @@ def install_web_routes(app: FastAPI, dist_dir: Path) -> None:
                 headers={"Allow": ", ".join(sorted(allowed_methods))},
             )
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    app.router.routes.extend(
+        [
+            AnyMethodRoute("/api", unknown_api_route),
+            AnyMethodRoute("/api/{path:path}", unknown_api_route),
+        ]
+    )
 
     @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def web_app(path: str, request: Request) -> Response:

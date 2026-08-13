@@ -81,15 +81,20 @@ async def test_create_app_reserves_assets_when_the_build_has_no_assets_directory
     app = create_app()
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.get("/assets/not-built.js")
-            post_response = await client.post("/assets/not-built.js")
+            responses = {
+                "asset-root-get": await client.get("/assets"),
+                "asset-root-head": await client.head("/assets"),
+                "asset-slash-get": await client.get("/assets/"),
+                "asset-slash-head": await client.head("/assets/"),
+                "asset-file-get": await client.get("/assets/not-built.js"),
+                "asset-file-head": await client.head("/assets/not-built.js"),
+            }
     finally:
         get_settings.cache_clear()
 
-    assert response.status_code == 404
-    assert "text/html" not in response.headers.get("content-type", "")
-    assert post_response.status_code == 404
-    assert "text/html" not in post_response.headers.get("content-type", "")
+    for name, response in responses.items():
+        assert response.status_code == 404, name
+        assert "text/html" not in response.headers.get("content-type", ""), name
 
 
 @pytest.mark.asyncio
@@ -107,7 +112,7 @@ async def test_create_app_returns_json_404_for_unknown_api_methods(
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             responses = {
                 method: await client.request(method, "/api/not-a-real-route")
-                for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+                for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE")
             }
     finally:
         get_settings.cache_clear()
@@ -133,11 +138,14 @@ async def test_api_fallback_preserves_a_known_endpoint_method_error(
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/auth/login")
+            trace_response = await client.request("TRACE", "/api/auth/login")
     finally:
         get_settings.cache_clear()
 
     assert response.status_code == 405
     assert response.headers["allow"] == "POST"
+    assert trace_response.status_code == 405
+    assert trace_response.headers["allow"] == "POST"
 
 
 def test_create_app_starts_without_a_built_web_directory(
