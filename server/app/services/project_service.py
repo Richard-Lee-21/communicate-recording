@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.models.auth import User, UserRole
 from app.models.project import Project, ProjectStatus
 from app.models.project_membership import ProjectMembership, ProjectMembershipRole
+from app.services.auth_service import normalize_username
 from app.services.audit_service import record_audit_event
 
 
@@ -80,15 +81,33 @@ async def _require_project_for_mutation(db: AsyncSession, project_id: uuid.UUID,
     return await get_project_by_id(db, project_id, actor)
 
 
+async def _serialize_project_mutation(db: AsyncSession, project_id: uuid.UUID) -> bool:
+    """Acquire a cross-process write lock for one project before mutation checks.
+
+    PostgreSQL locks the project row for the transaction. SQLite ignores
+    ``FOR UPDATE``, but this no-op write starts its database write transaction,
+    serializing competing mutation preflight checks across server processes.
+    """
+    result = await db.execute(
+        update(Project)
+        .where(Project.id == project_id)
+        .values(id=Project.id)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
+
+
 async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, actor: User) -> tuple[str, ProjectMembership | None]:
     """Add or reactivate a manager membership after owner/admin authorization."""
+    if not await _serialize_project_mutation(db, project_id):
+        return "not_found", None
     project = await _require_project_for_mutation(db, project_id, actor)
     if project is None:
         return "not_found", None
     membership = await _actor_membership(db, project_id, actor)
     if actor.role != UserRole.SYSTEM_ADMIN and (membership is None or membership.role != ProjectMembershipRole.OWNER):
         return "forbidden", None
-    candidate = (await db.execute(select(User).where(User.username_normalized == username.strip().lower()))).scalar_one_or_none()
+    candidate = (await db.execute(select(User).where(User.username_normalized == normalize_username(username)))).scalar_one_or_none()
     if candidate is None or not candidate.is_active or candidate.role != UserRole.PROJECT_MANAGER:
         return "invalid_candidate", None
     target = (
@@ -120,6 +139,8 @@ async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, act
 
 async def remove_member(db: AsyncSession, project_id: uuid.UUID, user_id: uuid.UUID, actor: User) -> str:
     """Deactivate a membership while protecting owners and recording an audit event."""
+    if not await _serialize_project_mutation(db, project_id):
+        return "not_found"
     project = await _require_project_for_mutation(db, project_id, actor)
     if project is None:
         return "not_found"
@@ -168,6 +189,8 @@ async def remove_member(db: AsyncSession, project_id: uuid.UUID, user_id: uuid.U
 
 async def end_project(db: AsyncSession, project_id: uuid.UUID, actor: User) -> tuple[str, Project | None]:
     """End an authorized owner/admin project idempotently and audit its first transition."""
+    if not await _serialize_project_mutation(db, project_id):
+        return "not_found", None
     project = await _require_project_for_mutation(db, project_id, actor)
     if project is None:
         return "not_found", None

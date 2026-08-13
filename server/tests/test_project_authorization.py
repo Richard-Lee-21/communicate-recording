@@ -4,18 +4,24 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+import asyncio
 import secrets
 import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.database import Base, get_db, get_session
+from app.database import Base, build_engine, get_db, get_session
 from app.main import create_app
 from app.models.auth import User, UserRole
+from app.models.audit_event import AuditEvent
+from app.models.project import Project, ProjectStatus
+from app.models.project_membership import ProjectMembership, ProjectMembershipRole
 from app.security import hash_password
+from app.services.auth_service import normalize_username
+from app.services import project_service
 
 
 @dataclass
@@ -44,7 +50,7 @@ async def harness() -> AsyncIterator[Harness]:
 
 async def add_user(harness: Harness, username: str, *, role: UserRole = UserRole.PROJECT_MANAGER, active: bool = True) -> tuple[User, str]:
     password = secrets.token_urlsafe(24)
-    user = User(username=username, username_normalized=username.lower(), password_hash=hash_password(password), role=role, is_active=active)
+    user = User(username=username, username_normalized=normalize_username(username), password_hash=hash_password(password), role=role, is_active=active)
     async with harness.session_factory() as session:
         session.add(user)
         await session.commit()
@@ -142,3 +148,91 @@ async def test_admin_can_view_all_and_end_with_audit(harness: Harness) -> None:
     assert actions == ["PROJECT_CREATED", "PROJECT_ENDED"]
     await owner.aclose()
     await admin.aclose()
+
+
+async def seed_file_backed_project(
+    tmp_path, *, owner_count: int = 1
+) -> tuple[async_sessionmaker[AsyncSession], Project, User, list[User]]:
+    engine = build_engine(f"sqlite+aiosqlite:///{tmp_path / 'project-concurrency.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    admin = User(username="admin", username_normalized="admin", password_hash=hash_password("password"), role=UserRole.SYSTEM_ADMIN, is_active=True)
+    owners = [
+        User(username=f"owner-{number}", username_normalized=f"owner-{number}", password_hash=hash_password("password"), role=UserRole.PROJECT_MANAGER, is_active=True)
+        for number in range(owner_count)
+    ]
+    async with factory() as session:
+        project = Project(name="Concurrent")
+        session.add_all([project, admin, *owners])
+        await session.flush()
+        session.add_all([ProjectMembership(project_id=project.id, user_id=owner.id, role=ProjectMembershipRole.OWNER) for owner in owners])
+        await session.commit()
+        await session.refresh(project)
+        await session.refresh(admin)
+    return factory, project, admin, owners
+
+
+@pytest.mark.asyncio
+async def test_member_lookup_uses_casefolded_username(harness: Harness) -> None:
+    owner, owner_password = await add_user(harness, "owner")
+    candidate, _ = await add_user(harness, "straße")
+    owner_client, csrf = await logged_in(harness, "owner", owner_password)
+    project_id = (await owner_client.post("/api/projects", json={"name": "Casefold"}, headers=csrf_headers(csrf))).json()["id"]
+    response = await owner_client.post(f"/api/projects/{project_id}/members", json={"username": "strasse"}, headers=csrf_headers(csrf))
+    assert response.status_code == 201
+    assert response.json()["user_id"] == str(candidate.id)
+    await owner_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_file_backed_concurrent_member_add_returns_created_and_duplicate(tmp_path) -> None:
+    factory, project, admin, owners = await seed_file_backed_project(tmp_path)
+    manager = User(username="manager", username_normalized="manager", password_hash=hash_password("password"), role=UserRole.PROJECT_MANAGER, is_active=True)
+    async with factory() as session:
+        session.add(manager)
+        await session.commit()
+        await session.refresh(manager)
+    async with factory() as writer, factory() as first, factory() as second:
+        await writer.execute(update(Project).where(Project.id == project.id).values(name=Project.name))
+        first_task = asyncio.create_task(project_service.add_member(first, project.id, "manager", admin))
+        second_task = asyncio.create_task(project_service.add_member(second, project.id, "manager", admin))
+        await asyncio.sleep(0.05)
+        await writer.commit()
+        outcomes = await asyncio.gather(first_task, second_task)
+    assert sorted(outcome[0] for outcome in outcomes) == ["created", "duplicate"]
+    async with factory() as session:
+        memberships = (await session.execute(select(ProjectMembership).where(ProjectMembership.project_id == project.id, ProjectMembership.user_id == manager.id, ProjectMembership.is_active.is_(True)))).scalars().all()
+    assert len(memberships) == 1
+
+
+@pytest.mark.asyncio
+async def test_file_backed_concurrent_owner_removal_keeps_an_active_owner(tmp_path) -> None:
+    factory, project, admin, owners = await seed_file_backed_project(tmp_path, owner_count=2)
+    async with factory() as writer, factory() as first, factory() as second:
+        await writer.execute(update(Project).where(Project.id == project.id).values(name=Project.name))
+        first_task = asyncio.create_task(project_service.remove_member(first, project.id, owners[0].id, admin))
+        second_task = asyncio.create_task(project_service.remove_member(second, project.id, owners[1].id, admin))
+        await asyncio.sleep(0.05)
+        await writer.commit()
+        outcomes = await asyncio.gather(first_task, second_task)
+    assert sorted(outcomes) == ["forbidden", "removed"]
+    async with factory() as session:
+        active_owners = (await session.execute(select(ProjectMembership).where(ProjectMembership.project_id == project.id, ProjectMembership.role == ProjectMembershipRole.OWNER, ProjectMembership.is_active.is_(True)))).scalars().all()
+    assert len(active_owners) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_project_end_writes_one_audit_event(tmp_path) -> None:
+    factory, project, admin, owners = await seed_file_backed_project(tmp_path)
+    async with factory() as first, factory() as second:
+        outcomes = await asyncio.gather(
+            project_service.end_project(first, project.id, admin),
+            project_service.end_project(second, project.id, admin),
+        )
+    assert [outcome[0] for outcome in outcomes] == ["ended", "ended"]
+    async with factory() as session:
+        events = (await session.execute(select(AuditEvent).where(AuditEvent.project_id == project.id, AuditEvent.action == "PROJECT_ENDED"))).scalars().all()
+        ended = await session.get(Project, project.id)
+    assert len(events) == 1
+    assert ended is not None and ended.status == ProjectStatus.ENDED

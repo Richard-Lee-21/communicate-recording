@@ -81,6 +81,9 @@ async def test_project_name_validation_and_lifecycle_are_owner_scoped(project_cl
     owner, csrf = await login(project_client, user.username, password)
     for name in ("", "   ", "a" * 256):
         assert (await owner.post("/api/projects", json={"name": name}, headers=csrf_headers(csrf))).status_code == 422
+    max_length = await owner.post("/api/projects", json={"name": "a" * 255}, headers=csrf_headers(csrf))
+    assert max_length.status_code == 201
+    assert max_length.json()["name"] == "a" * 255
     created = await owner.post("/api/projects", json={"name": "End target"}, headers=csrf_headers(csrf))
     project_id = created.json()["id"]
     first_end = await owner.post(f"/api/projects/{project_id}/end", headers=csrf_headers(csrf))
@@ -90,4 +93,29 @@ async def test_project_name_validation_and_lifecycle_are_owner_scoped(project_cl
     assert second_end.status_code == 200
     assert second_end.json()["ended_at"] == first_end.json()["ended_at"]
     assert (await owner.get(f"/api/projects/{uuid.uuid4()}")).json() == {"detail": "Project not found"}
+    await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_project_listing_order_and_get_contract(project_client: ProjectClient) -> None:
+    user, password = await create_user(project_client, "owner")
+    owner, csrf = await login(project_client, user.username, password)
+    created = [
+        await owner.post("/api/projects", json={"name": name}, headers=csrf_headers(csrf))
+        for name in ("First", "Second", "Third")
+    ]
+    assert all(response.status_code == 201 for response in created)
+    listed = await owner.get("/api/projects")
+    assert listed.status_code == 200
+    projects = listed.json()
+    assert [project["id"] for project in projects] == [response.json()["id"] for response in created]
+    fetched = await owner.get(f"/api/projects/{created[1].json()['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json() == {
+        "id": created[1].json()["id"],
+        "name": "Second",
+        "status": "ACTIVE",
+        "created_at": fetched.json()["created_at"],
+        "ended_at": None,
+    }
     await owner.aclose()

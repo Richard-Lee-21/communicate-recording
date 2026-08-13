@@ -70,3 +70,34 @@ Results: upgrade reached `0005_project_membership_audit (head)`; `alembic check`
 
 - The current schema permits only one owner to be created through public APIs; the final-owner guard is nevertheless implemented defensively for data repaired or seeded with multiple owners.
 - Audit records are immutable by application design: no update/delete API or service is exposed. Database-level append-only triggers are outside this task's stated requirements.
+
+## Formal review fixes
+
+No migration or schema change was necessary; the fixes are transaction and canonicalization changes in the service layer.
+
+### RED
+
+Command:
+
+```powershell
+cd server; python -m pytest tests/test_projects_api.py tests/test_project_authorization.py -q
+```
+
+Result: `2 failed, 8 passed`. The new casefold test returned `422` because member lookup used `.lower()` rather than the Task 1 canonical `normalize_username()`. The file-backed SQLite concurrent-owner-removal test returned `['removed', 'removed']`, demonstrating that ignored SQLite `SELECT FOR UPDATE` allowed the final owner to be deactivated.
+
+### GREEN
+
+Implemented a project-row no-op database write before each member add, removal, and lifecycle-end preflight. This starts a real SQLite write transaction (serializing separate sessions/processes) while retaining PostgreSQL row-write correctness. Added canonical casefold lookup and file-backed concurrency coverage for first-time add, owner removal, and ending.
+
+Commands:
+
+```powershell
+cd server; python -m pytest tests/test_projects_api.py tests/test_project_authorization.py -q
+cd server; python -m pytest -q
+```
+
+Results: `10 passed in 3.64s`; `52 passed in 9.09s`.
+
+The full regression restoration also covers a 255-character project name, deterministic project-list ordering, and the successful `GET /api/projects/{id}` response contract. File-backed tests prove concurrent additions resolve as one `created` plus one `duplicate`, concurrent owner removals retain one active owner with the other result `forbidden`, and concurrent ends leave exactly one `PROJECT_ENDED` audit event.
+
+Migration recheck on a fresh SQLite database: `alembic upgrade head`, `alembic check`, and downgrade to `0004_web_authentication` all succeeded; `alembic check` reported `No new upgrade operations detected`.
