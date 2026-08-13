@@ -28,7 +28,7 @@ describe('AuthProvider bootstrap failures', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('无法验证登录状态')
     await user.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByText('项目总览')).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it('renders the retry screen for a network bootstrap failure', async () => {
