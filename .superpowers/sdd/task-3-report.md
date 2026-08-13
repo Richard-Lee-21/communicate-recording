@@ -111,3 +111,36 @@ npm run build
 ```
 
 Results: `npm test` passed 4 test files / 18 tests with exit `0`. `npm run build` passed `tsc -b && vite build` with exit `0`, producing `web/dist/index.html` and hashed assets.
+
+### Re-review fixes
+
+The provider still owns an instance-scoped `ApiClient`, but now exposes the promised exact consumer contract through `AuthContext`:
+
+```ts
+apiRequest<T>(path: string, options?: ApiRequestOptions): Promise<T>
+```
+
+The login caller explicitly passes `csrf: true`; since no session token exists before login, the client intentionally omits `X-CSRF-Token` while still recording the state-changing opt-in. Provider teardown now increments the request generation before clearing token/handler, so a pending bootstrap or login resolution cannot repopulate an unmounted provider client.
+
+#### RED
+
+After adding the new contract and teardown tests first, the focused command exited `1`:
+
+```powershell
+cd web
+npm test -- src/auth/AuthProvider.test.tsx src/auth/LoginPage.test.tsx
+```
+
+The expected failures were `TypeError: apiRequest is not a function` in both public-interface and unmount-with-pending-bootstrap tests, proving that consumers could not call the required context API before the fix.
+
+#### GREEN
+
+Focused tests then passed: 2 files / 12 tests, exit `0`. Final verification commands were:
+
+```powershell
+cd web
+npm test
+npm run build
+```
+
+Final results: `npm test` passed 4 files / 20 tests, exit `0`; `npm run build` (`tsc -b && vite build`) passed, exit `0`, and generated `web/dist/index.html`.

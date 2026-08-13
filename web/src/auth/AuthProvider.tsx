@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ApiClient, ApiError } from '../api/client'
+import { ApiClient, ApiError, type ApiRequestOptions } from '../api/client'
 import type { AuthResponse, AuthUser } from '../api/types'
 import { queryClient } from '../app/queryClient'
 
@@ -7,6 +7,7 @@ type BootstrapState = 'loading' | 'ready' | 'error'
 
 interface AuthContextValue {
   client: ApiClient
+  apiRequest: <T>(path: string, options?: ApiRequestOptions) => Promise<T>
   user: AuthUser | null
   bootstrapState: BootstrapState
   bootstrapError: string | null
@@ -38,6 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const handler = () => clearSession()
     client.setUnauthorizedHandler(handler)
     return () => {
+      bootstrapVersion.current += 1
       client.setCsrfToken(null)
       client.setUnauthorizedHandler(null)
     }
@@ -71,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (username: string, password: string) => {
     const requestVersion = ++bootstrapVersion.current
     const session = await client.request<AuthResponse>('/api/auth/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
+      method: 'POST', csrf: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
     })
     if (bootstrapVersion.current !== requestVersion) return
     client.setCsrfToken(session.csrf_token)
@@ -91,7 +93,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [client, clearSession])
 
-  const value = useMemo(() => ({ client, user, bootstrapState, bootstrapError, logoutError, retryBootstrap: bootstrap, login, logout }), [client, user, bootstrapState, bootstrapError, logoutError, bootstrap, login, logout])
+  const apiRequest = useCallback(<T,>(path: string, options?: ApiRequestOptions) => client.request<T>(path, options), [client])
+  const value = useMemo(() => ({ client, apiRequest, user, bootstrapState, bootstrapError, logoutError, retryBootstrap: bootstrap, login, logout }), [client, apiRequest, user, bootstrapState, bootstrapError, logoutError, bootstrap, login, logout])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

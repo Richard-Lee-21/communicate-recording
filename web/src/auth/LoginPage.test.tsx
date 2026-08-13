@@ -22,6 +22,7 @@ describe('LoginPage', () => {
     await user.type(screen.getByLabelText('密码'), 'correct-password')
     await user.click(screen.getByRole('button', { name: '登录' }))
     expect(await screen.findByTestId('location')).toHaveTextContent('/projects')
+    expect((vi.mocked(fetch).mock.calls[1]![1]!.headers as Headers).get('X-CSRF-Token')).toBeNull()
   })
 
   it('keeps an invalid-login error visible', async () => {
