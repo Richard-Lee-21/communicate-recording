@@ -24,7 +24,10 @@ def insert_project(connection: sa.Connection, project_id: uuid.UUID) -> None:
             "INSERT INTO projects (id, name, status, created_at, ended_at) "
             "VALUES (:id, 'Existing', 'ACTIVE', :created_at, NULL)"
         ),
-        {"id": project_id.hex, "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc)},
+        {
+            "id": project_id.hex,
+            "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat(),
+        },
     )
 
 
@@ -48,7 +51,7 @@ def insert_user(
             "username": username,
             "role": role,
             "active": active,
-            "created_at": created_at,
+            "created_at": created_at.isoformat(),
         },
     )
 
