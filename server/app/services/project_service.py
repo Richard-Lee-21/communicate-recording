@@ -1,54 +1,190 @@
-"""Async project service layer for project operations."""
+"""Async project service layer with query-time membership authorization."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import Select, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from app.models.auth import User, UserRole
 from app.models.project import Project, ProjectStatus
+from app.models.project_membership import ProjectMembership, ProjectMembershipRole
+from app.services.audit_service import record_audit_event
 
 
-async def create_project(db: AsyncSession, name: str) -> Project:
-    """Create and persist a new project with the given trimmed name."""
-    project = Project(
-        name=name.strip(),
-        status=ProjectStatus.ACTIVE,
-    )
+def _authorized_project_statement(actor: User) -> Select[tuple[Project]]:
+    stmt = select(Project)
+    if actor.role != UserRole.SYSTEM_ADMIN:
+        stmt = stmt.join(
+            ProjectMembership,
+            (ProjectMembership.project_id == Project.id)
+            & (ProjectMembership.user_id == actor.id)
+            & ProjectMembership.is_active.is_(True),
+        )
+    return stmt
+
+
+async def create_project(db: AsyncSession, name: str, actor: User) -> Project:
+    """Create a project, its owner membership, and audit event atomically."""
+    project = Project(name=name.strip(), status=ProjectStatus.ACTIVE)
     db.add(project)
+    await db.flush()
+    db.add(ProjectMembership(project_id=project.id, user_id=actor.id, role=ProjectMembershipRole.OWNER))
+    db.add(record_audit_event(project_id=project.id, actor_user_id=actor.id, action="PROJECT_CREATED", target_type="PROJECT", target_id=project.id))
     await db.commit()
     await db.refresh(project)
     return project
 
 
-async def get_projects(db: AsyncSession) -> list[Project]:
-    """List projects ordered by created_at ascending, then id ascending."""
-    stmt = select(Project).order_by(Project.created_at.asc(), Project.id.asc())
-    result = await db.execute(stmt)
+async def get_projects(db: AsyncSession, actor: User) -> list[Project]:
+    """List only projects authorized for the actor, enforced in SQL."""
+    result = await db.execute(_authorized_project_statement(actor).order_by(Project.created_at.asc(), Project.id.asc()))
     return list(result.scalars().all())
 
 
-async def get_project_by_id(db: AsyncSession, project_id: uuid.UUID) -> Project | None:
-    """Retrieve a project by primary key ID."""
-    stmt = select(Project).where(Project.id == project_id)
-    result = await db.execute(stmt)
+async def get_project_by_id(db: AsyncSession, project_id: uuid.UUID, actor: User) -> Project | None:
+    """Return a project only when query-time authorization permits it."""
+    result = await db.execute(_authorized_project_statement(actor).where(Project.id == project_id))
     return result.scalar_one_or_none()
 
 
-async def end_project(db: AsyncSession, project_id: uuid.UUID) -> Project | None:
-    """Transition ACTIVE project to ENDED state idempotently."""
-    project = await get_project_by_id(db, project_id)
-    if project is None:
+async def get_memberships(db: AsyncSession, project_id: uuid.UUID, actor: User) -> list[ProjectMembership] | None:
+    """List active memberships only after the project authorization query succeeds."""
+    if await get_project_by_id(db, project_id, actor) is None:
         return None
+    result = await db.execute(
+        select(ProjectMembership)
+        .options(selectinload(ProjectMembership.user))
+        .where(ProjectMembership.project_id == project_id, ProjectMembership.is_active.is_(True))
+        .order_by(ProjectMembership.created_at.asc(), ProjectMembership.id.asc())
+    )
+    return list(result.scalars().all())
 
-    if project.status == ProjectStatus.ENDED:
-        return project
 
-    project.status = ProjectStatus.ENDED
-    project.ended_at = datetime.now(timezone.utc)
-    db.add(project)
+async def _actor_membership(db: AsyncSession, project_id: uuid.UUID, actor: User) -> ProjectMembership | None:
+    result = await db.execute(
+        select(ProjectMembership).where(
+            ProjectMembership.project_id == project_id,
+            ProjectMembership.user_id == actor.id,
+            ProjectMembership.is_active.is_(True),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def _require_project_for_mutation(db: AsyncSession, project_id: uuid.UUID, actor: User) -> Project | None:
+    return await get_project_by_id(db, project_id, actor)
+
+
+async def add_member(db: AsyncSession, project_id: uuid.UUID, username: str, actor: User) -> tuple[str, ProjectMembership | None]:
+    """Add or reactivate a manager membership after owner/admin authorization."""
+    project = await _require_project_for_mutation(db, project_id, actor)
+    if project is None:
+        return "not_found", None
+    membership = await _actor_membership(db, project_id, actor)
+    if actor.role != UserRole.SYSTEM_ADMIN and (membership is None or membership.role != ProjectMembershipRole.OWNER):
+        return "forbidden", None
+    candidate = (await db.execute(select(User).where(User.username_normalized == username.strip().lower()))).scalar_one_or_none()
+    if candidate is None or not candidate.is_active or candidate.role != UserRole.PROJECT_MANAGER:
+        return "invalid_candidate", None
+    target = (
+        await db.execute(
+            select(ProjectMembership)
+            .where(ProjectMembership.project_id == project_id, ProjectMembership.user_id == candidate.id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if target is not None and target.is_active:
+        return "duplicate", None
+    if target is None:
+        target = ProjectMembership(project_id=project_id, user_id=candidate.id, role=ProjectMembershipRole.MANAGER)
+        try:
+            async with db.begin_nested():
+                db.add(target)
+                await db.flush()
+        except IntegrityError:
+            return "duplicate", None
+    else:
+        target.role = ProjectMembershipRole.MANAGER
+        target.is_active = True
+        target.deactivated_at = None
+    db.add(record_audit_event(project_id=project_id, actor_user_id=actor.id, action="MEMBER_ADDED", target_type="USER", target_id=candidate.id, details_json={"role": ProjectMembershipRole.MANAGER.value}))
+    await db.commit()
+    await db.refresh(target)
+    return "created", target
+
+
+async def remove_member(db: AsyncSession, project_id: uuid.UUID, user_id: uuid.UUID, actor: User) -> str:
+    """Deactivate a membership while protecting owners and recording an audit event."""
+    project = await _require_project_for_mutation(db, project_id, actor)
+    if project is None:
+        return "not_found"
+    actor_membership = await _actor_membership(db, project_id, actor)
+    if actor.role != UserRole.SYSTEM_ADMIN and (actor_membership is None or actor_membership.role != ProjectMembershipRole.OWNER):
+        return "forbidden"
+    active_owners = list(
+        (
+            await db.execute(
+                select(ProjectMembership)
+                .where(
+                    ProjectMembership.project_id == project_id,
+                    ProjectMembership.role == ProjectMembershipRole.OWNER,
+                    ProjectMembership.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    target = next((owner for owner in active_owners if owner.user_id == user_id), None)
+    if target is None:
+        target = (
+            await db.execute(
+                select(ProjectMembership)
+                .where(
+                    ProjectMembership.project_id == project_id,
+                    ProjectMembership.user_id == user_id,
+                    ProjectMembership.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+    if target is None:
+        return "not_found"
+    if target.role == ProjectMembershipRole.OWNER:
+        if actor.role != UserRole.SYSTEM_ADMIN:
+            return "forbidden"
+        if len(active_owners) <= 1:
+            return "forbidden"
+    target.is_active = False
+    target.deactivated_at = datetime.now(timezone.utc)
+    db.add(record_audit_event(project_id=project_id, actor_user_id=actor.id, action="MEMBER_REMOVED", target_type="USER", target_id=user_id))
+    await db.commit()
+    return "removed"
+
+
+async def end_project(db: AsyncSession, project_id: uuid.UUID, actor: User) -> tuple[str, Project | None]:
+    """End an authorized owner/admin project idempotently and audit its first transition."""
+    project = await _require_project_for_mutation(db, project_id, actor)
+    if project is None:
+        return "not_found", None
+    membership = await _actor_membership(db, project_id, actor)
+    if actor.role != UserRole.SYSTEM_ADMIN and (membership is None or membership.role != ProjectMembershipRole.OWNER):
+        return "forbidden", None
+    ended_at = datetime.now(timezone.utc)
+    transitioned = await db.execute(
+        update(Project)
+        .where(Project.id == project_id, Project.status == ProjectStatus.ACTIVE)
+        .values(status=ProjectStatus.ENDED, ended_at=ended_at)
+        .execution_options(synchronize_session=False)
+    )
+    if transitioned.rowcount == 0:
+        await db.refresh(project)
+        return "ended", project
+    db.add(record_audit_event(project_id=project_id, actor_user_id=actor.id, action="PROJECT_ENDED", target_type="PROJECT", target_id=project_id))
     await db.commit()
     await db.refresh(project)
-    return project
+    return "ended", project

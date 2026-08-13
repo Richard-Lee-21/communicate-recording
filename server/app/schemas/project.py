@@ -39,3 +39,24 @@ class ProjectResponse(BaseModel):
     ended_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProjectMemberCreate(BaseModel):
+    username: str
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Username must not be blank")
+        return value
+
+
+class ProjectMemberResponse(BaseModel):
+    user_id: uuid.UUID
+    username: str
+    role: str
+    is_active: bool
+
+    model_config = ConfigDict(from_attributes=True)

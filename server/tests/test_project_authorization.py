@@ -1,0 +1,144 @@
+"""Membership authorization, collaboration, and audit behavior."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+import secrets
+import uuid
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.database import Base, get_db, get_session
+from app.main import create_app
+from app.models.auth import User, UserRole
+from app.security import hash_password
+
+
+@dataclass
+class Harness:
+    app: object
+    session_factory: async_sessionmaker[AsyncSession]
+
+
+@pytest.fixture
+async def harness() -> AsyncIterator[Harness]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def session_override() -> AsyncIterator[AsyncSession]:
+        async with session_factory() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[get_db] = session_override
+    app.dependency_overrides[get_session] = session_override
+    yield Harness(app, session_factory)
+    await engine.dispose()
+
+
+async def add_user(harness: Harness, username: str, *, role: UserRole = UserRole.PROJECT_MANAGER, active: bool = True) -> tuple[User, str]:
+    password = secrets.token_urlsafe(24)
+    user = User(username=username, username_normalized=username.lower(), password_hash=hash_password(password), role=role, is_active=active)
+    async with harness.session_factory() as session:
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+    return user, password
+
+
+async def logged_in(harness: Harness, username: str, password: str) -> tuple[AsyncClient, str]:
+    client = AsyncClient(transport=ASGITransport(harness.app), base_url="http://test")
+    response = await client.post("/api/auth/login", json={"username": username, "password": password})
+    assert response.status_code == 200
+    return client, response.json()["csrf_token"]
+
+
+def csrf_headers(token: str) -> dict[str, str]:
+    return {"X-CSRF-Token": token}
+
+
+@pytest.mark.asyncio
+async def test_membership_authorizes_projects_and_hides_cross_project_access(harness: Harness) -> None:
+    owner_user, owner_password = await add_user(harness, "owner")
+    collaborator_user, collaborator_password = await add_user(harness, "collaborator")
+    outsider_user, outsider_password = await add_user(harness, "outsider")
+    owner, owner_csrf = await logged_in(harness, "owner", owner_password)
+    collaborator, collaborator_csrf = await logged_in(harness, "collaborator", collaborator_password)
+    outsider, outsider_csrf = await logged_in(harness, "outsider", outsider_password)
+
+    created = await owner.post("/api/projects", json={"name": "Alpha"}, headers=csrf_headers(owner_csrf))
+    assert created.status_code == 201
+    project_id = created.json()["id"]
+    assert len((await owner.get("/api/projects")).json()) == 1
+    assert (await outsider.get(f"/api/projects/{project_id}")).status_code == 404
+    assert (await outsider.post(f"/api/projects/{project_id}/end", headers=csrf_headers(outsider_csrf))).status_code == 404
+    assert (await outsider.get(f"/api/projects/{project_id}/members")).status_code == 404
+    added = await owner.post(f"/api/projects/{project_id}/members", json={"username": "collaborator"}, headers=csrf_headers(owner_csrf))
+    assert added.status_code == 201
+    assert (await collaborator.get(f"/api/projects/{project_id}")).status_code == 200
+    listed_members = await owner.get(f"/api/projects/{project_id}/members")
+    assert listed_members.status_code == 200
+    assert {member["username"] for member in listed_members.json()} == {"owner", "collaborator"}
+    assert (await collaborator.post(f"/api/projects/{project_id}/members", json={"username": "outsider"}, headers=csrf_headers(collaborator_csrf))).status_code == 403
+    assert (await collaborator.post(f"/api/projects/{project_id}/end", headers=csrf_headers(collaborator_csrf))).status_code == 403
+    assert (await collaborator.delete(f"/api/projects/{project_id}/members/{owner_user.id}", headers=csrf_headers(collaborator_csrf))).status_code == 403
+    for client in (owner, collaborator, outsider):
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_membership_validation_ownership_safety_and_audit_events(harness: Harness) -> None:
+    owner_user, owner_password = await add_user(harness, "owner")
+    manager_user, manager_password = await add_user(harness, "manager")
+    inactive_user, _ = await add_user(harness, "inactive", active=False)
+    admin_user, admin_password = await add_user(harness, "admin", role=UserRole.SYSTEM_ADMIN)
+    owner, owner_csrf = await logged_in(harness, "owner", owner_password)
+    manager, manager_csrf = await logged_in(harness, "manager", manager_password)
+    admin, admin_csrf = await logged_in(harness, "admin", admin_password)
+    created = await owner.post("/api/projects", json={"name": "Audit"}, headers=csrf_headers(owner_csrf))
+    project_id = created.json()["id"]
+
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "missing"}, headers=csrf_headers(owner_csrf))).status_code == 422
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "inactive"}, headers=csrf_headers(owner_csrf))).status_code == 422
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "admin"}, headers=csrf_headers(owner_csrf))).status_code == 422
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "manager"})).status_code == 403
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "manager"}, headers=csrf_headers(owner_csrf))).status_code == 201
+    assert (await owner.post(f"/api/projects/{project_id}/members", json={"username": "manager"}, headers=csrf_headers(owner_csrf))).status_code == 409
+    assert (await manager.delete(f"/api/projects/{project_id}/members/{owner_user.id}", headers=csrf_headers(manager_csrf))).status_code == 403
+    assert (await owner.delete(f"/api/projects/{project_id}/members/{owner_user.id}", headers=csrf_headers(owner_csrf))).status_code == 403
+    assert (await admin.delete(f"/api/projects/{project_id}/members/{manager_user.id}", headers=csrf_headers(admin_csrf))).status_code == 204
+
+    from app.models.audit_event import AuditEvent
+    from app.models.project_membership import ProjectMembership, ProjectMembershipRole
+
+    async with harness.session_factory() as session:
+        owner_membership = (await session.execute(select(ProjectMembership).where(ProjectMembership.project_id == uuid.UUID(project_id), ProjectMembership.user_id == owner_user.id))).scalar_one()
+        assert owner_membership.role == ProjectMembershipRole.OWNER
+        assert owner_membership.is_active is True
+        actions = (await session.execute(select(AuditEvent.action).where(AuditEvent.project_id == uuid.UUID(project_id)).order_by(AuditEvent.occurred_at))).scalars().all()
+    assert actions == ["PROJECT_CREATED", "MEMBER_ADDED", "MEMBER_REMOVED"]
+    for client in (owner, manager, admin):
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_admin_can_view_all_and_end_with_audit(harness: Harness) -> None:
+    owner_user, owner_password = await add_user(harness, "owner")
+    admin_user, admin_password = await add_user(harness, "admin", role=UserRole.SYSTEM_ADMIN)
+    owner, owner_csrf = await logged_in(harness, "owner", owner_password)
+    admin, admin_csrf = await logged_in(harness, "admin", admin_password)
+    project_id = (await owner.post("/api/projects", json={"name": "Admin"}, headers=csrf_headers(owner_csrf))).json()["id"]
+    assert len((await admin.get("/api/projects")).json()) == 1
+    assert (await admin.post(f"/api/projects/{project_id}/end", headers=csrf_headers(admin_csrf))).status_code == 200
+    from app.models.audit_event import AuditEvent
+    async with harness.session_factory() as session:
+        actions = (await session.execute(select(AuditEvent.action).where(AuditEvent.project_id == uuid.UUID(project_id)))).scalars().all()
+    assert actions == ["PROJECT_CREATED", "PROJECT_ENDED"]
+    await owner.aclose()
+    await admin.aclose()

@@ -13,6 +13,8 @@ from app.models.teacher import Teacher
 from app.models.teacher_binding import TeacherBinding
 from app.models.upload import UploadSession, UploadStatus
 from app.models.auth import User, UserRole, WebSession
+from app.models.project_membership import ProjectMembership, ProjectMembershipRole
+from app.models.audit_event import AuditEvent
 
 __all__ = [
     "Contact",
@@ -32,4 +34,7 @@ __all__ = [
     "User",
     "UserRole",
     "WebSession",
+    "ProjectMembership",
+    "ProjectMembershipRole",
+    "AuditEvent",
 ]

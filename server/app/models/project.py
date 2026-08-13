@@ -13,10 +13,12 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.audit_event import AuditEvent
     from app.models.communication_round import CommunicationRound
     from app.models.contact import Contact
     from app.models.daily_communication import DailyCommunicationList
     from app.models.teacher_binding import TeacherBinding
+    from app.models.project_membership import ProjectMembership
 
 
 class ProjectStatus(str, enum.Enum):
@@ -69,3 +71,5 @@ class Project(Base):
         "CommunicationRound",
         back_populates="project",
     )
+    memberships: Mapped[list[ProjectMembership]] = relationship("ProjectMembership", back_populates="project")
+    audit_events: Mapped[list[AuditEvent]] = relationship("AuditEvent", back_populates="project")

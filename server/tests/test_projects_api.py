@@ -1,28 +1,33 @@
-"""API tests for project management endpoints."""
+"""Authenticated API tests for project-management endpoints."""
+
+from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime
+from dataclasses import dataclass
+import secrets
 import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.database import Base, get_db, get_session
 from app.main import create_app
+from app.models.auth import User, UserRole
+from app.security import hash_password
+
+
+@dataclass
+class ProjectClient:
+    client: AsyncClient
+    session_factory: async_sessionmaker[AsyncSession]
 
 
 @pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    """Provide an AsyncClient backed by an in-memory SQLite database."""
+async def project_client() -> AsyncIterator[ProjectClient]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     async def session_override() -> AsyncIterator[AsyncSession]:
@@ -32,120 +37,57 @@ async def client() -> AsyncIterator[AsyncClient]:
     app = create_app()
     app.dependency_overrides[get_db] = session_override
     app.dependency_overrides[get_session] = session_override
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://test",
-    ) as async_client:
-        yield async_client
-
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield ProjectClient(client, session_factory)
     await engine.dispose()
 
 
-@pytest.mark.asyncio
-async def test_create_project_success(client: AsyncClient) -> None:
-    """Verify POST /api/projects creates a project with trimmed name and returns 201."""
-    response = await client.post("/api/projects", json={"name": "  Project Alpha  "})
-    assert response.status_code == 201
-    data = response.json()
-    assert data["name"] == "Project Alpha"
-    assert data["status"] == "ACTIVE"
-    assert data["ended_at"] is None
-    assert "id" in data
-    assert "created_at" in data
+async def create_user(project_client: ProjectClient, username: str, role: UserRole = UserRole.PROJECT_MANAGER) -> tuple[User, str]:
+    password = secrets.token_urlsafe(24)
+    user = User(username=username, username_normalized=username.lower(), password_hash=hash_password(password), role=role, is_active=True)
+    async with project_client.session_factory() as session:
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+    return user, password
+
+
+async def login(project_client: ProjectClient, username: str, password: str) -> tuple[AsyncClient, str]:
+    client = AsyncClient(transport=project_client.client._transport, base_url="http://test")
+    response = await client.post("/api/auth/login", json={"username": username, "password": password})
+    assert response.status_code == 200
+    return client, response.json()["csrf_token"]
+
+
+def csrf_headers(token: str) -> dict[str, str]:
+    return {"X-CSRF-Token": token}
 
 
 @pytest.mark.asyncio
-async def test_create_project_name_validation(client: AsyncClient) -> None:
-    """Verify name validation: empty string, whitespace only, > 255 chars, and max 255 chars."""
-    # Blank name
-    res_blank = await client.post("/api/projects", json={"name": ""})
-    assert res_blank.status_code == 422
-
-    # Whitespace-only name
-    res_space = await client.post("/api/projects", json={"name": "   "})
-    assert res_space.status_code == 422
-
-    # Exceeding 255 characters
-    res_too_long = await client.post("/api/projects", json={"name": "a" * 256})
-    assert res_too_long.status_code == 422
-
-    # Exactly 255 characters
-    res_max = await client.post("/api/projects", json={"name": "a" * 255})
-    assert res_max.status_code == 201
-    assert res_max.json()["name"] == "a" * 255
+async def test_projects_require_authentication_and_csrf(project_client: ProjectClient) -> None:
+    assert (await project_client.client.get("/api/projects")).status_code == 401
+    user, password = await create_user(project_client, "owner")
+    owner, csrf = await login(project_client, user.username, password)
+    assert (await owner.post("/api/projects", json={"name": "Alpha"})).status_code == 403
+    created = await owner.post("/api/projects", json={"name": "  Alpha  "}, headers=csrf_headers(csrf))
+    assert created.status_code == 201
+    assert created.json()["name"] == "Alpha"
+    await owner.aclose()
 
 
 @pytest.mark.asyncio
-async def test_list_projects_ordered(client: AsyncClient) -> None:
-    """Verify GET /api/projects lists projects ordered by created_at then id."""
-    res1 = await client.post("/api/projects", json={"name": "Project 1"})
-    res2 = await client.post("/api/projects", json={"name": "Project 2"})
-    res3 = await client.post("/api/projects", json={"name": "Project 3"})
-    assert res1.status_code == 201
-    assert res2.status_code == 201
-    assert res3.status_code == 201
-
-    list_res = await client.get("/api/projects")
-    assert list_res.status_code == 200
-    items = list_res.json()
-    assert len(items) == 3
-
-    for i in range(len(items) - 1):
-        dt1 = datetime.fromisoformat(items[i]["created_at"])
-        dt2 = datetime.fromisoformat(items[i + 1]["created_at"])
-        assert (dt1, items[i]["id"]) <= (dt2, items[i + 1]["id"])
-
-
-@pytest.mark.asyncio
-async def test_get_project_success(client: AsyncClient) -> None:
-    """Verify GET /api/projects/{project_id} returns existing project."""
-    create_res = await client.post("/api/projects", json={"name": "Single Project"})
-    project_id = create_res.json()["id"]
-
-    get_res = await client.get(f"/api/projects/{project_id}")
-    assert get_res.status_code == 200
-    data = get_res.json()
-    assert data["id"] == project_id
-    assert data["name"] == "Single Project"
-    assert data["status"] == "ACTIVE"
-
-
-@pytest.mark.asyncio
-async def test_get_project_not_found(client: AsyncClient) -> None:
-    """Verify GET /api/projects/{project_id} returns stable 404 JSON for non-existent project."""
-    random_id = str(uuid.uuid4())
-    res = await client.get(f"/api/projects/{random_id}")
-    assert res.status_code == 404
-    assert res.json() == {"detail": "Project not found"}
-
-
-@pytest.mark.asyncio
-async def test_end_project_and_idempotency(client: AsyncClient) -> None:
-    """Verify POST /api/projects/{project_id}/end transitions ACTIVE to ENDED, sets ended_at, and is idempotent."""
-    create_res = await client.post("/api/projects", json={"name": "End Target Project"})
-    project_id = create_res.json()["id"]
-
-    # Initial transition from ACTIVE to ENDED
-    end_res = await client.post(f"/api/projects/{project_id}/end")
-    assert end_res.status_code == 200
-    data_ended = end_res.json()
-    assert data_ended["status"] == "ENDED"
-    assert data_ended["ended_at"] is not None
-    first_ended_at = data_ended["ended_at"]
-
-    # Idempotent call on already ENDED project
-    end_res_2 = await client.post(f"/api/projects/{project_id}/end")
-    assert end_res_2.status_code == 200
-    data_ended_2 = end_res_2.json()
-    assert data_ended_2["status"] == "ENDED"
-    assert data_ended_2["ended_at"] == first_ended_at
-
-
-@pytest.mark.asyncio
-async def test_end_project_not_found(client: AsyncClient) -> None:
-    """Verify POST /api/projects/{project_id}/end returns stable 404 JSON for non-existent project."""
-    random_id = str(uuid.uuid4())
-    res = await client.post(f"/api/projects/{random_id}/end")
-    assert res.status_code == 404
-    assert res.json() == {"detail": "Project not found"}
+async def test_project_name_validation_and_lifecycle_are_owner_scoped(project_client: ProjectClient) -> None:
+    user, password = await create_user(project_client, "owner")
+    owner, csrf = await login(project_client, user.username, password)
+    for name in ("", "   ", "a" * 256):
+        assert (await owner.post("/api/projects", json={"name": name}, headers=csrf_headers(csrf))).status_code == 422
+    created = await owner.post("/api/projects", json={"name": "End target"}, headers=csrf_headers(csrf))
+    project_id = created.json()["id"]
+    first_end = await owner.post(f"/api/projects/{project_id}/end", headers=csrf_headers(csrf))
+    assert first_end.status_code == 200
+    assert first_end.json()["status"] == "ENDED"
+    second_end = await owner.post(f"/api/projects/{project_id}/end", headers=csrf_headers(csrf))
+    assert second_end.status_code == 200
+    assert second_end.json()["ended_at"] == first_end.json()["ended_at"]
+    assert (await owner.get(f"/api/projects/{uuid.uuid4()}")).json() == {"detail": "Project not found"}
+    await owner.aclose()

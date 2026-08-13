@@ -5,11 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import enum
 import uuid
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+
+if TYPE_CHECKING:
+    from app.models.audit_event import AuditEvent
+    from app.models.project_membership import ProjectMembership
 
 class UserRole(str, enum.Enum):
     """Roles available to the web application."""
@@ -34,6 +39,8 @@ class User(Base):
     )
 
     web_sessions: Mapped[list[WebSession]] = relationship("WebSession", back_populates="user")
+    project_memberships: Mapped[list[ProjectMembership]] = relationship("ProjectMembership", back_populates="user")
+    audit_events: Mapped[list[AuditEvent]] = relationship("AuditEvent", back_populates="actor")
 
 
 class WebSession(Base):
