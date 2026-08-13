@@ -69,3 +69,45 @@ Results:
 ## Concerns
 
 No blocking concerns. `ApiError` surfaces a fallback detail for non-JSON failures; this is intentional so UI errors remain visible. Project list functionality is intentionally a clearly labeled placeholder for Task 4.
+
+## Review fixes
+
+### Scope completed
+
+- Replaced the module-global CSRF token and unauthorized callback with an instance-owned `ApiClient`. Each `AuthProvider` owns exactly one client instance, exposes it through `AuthContext`, and clears it on unmount.
+- Gated the entire application router, including `/login`, during `/api/auth/me` bootstrap. Authenticated `/login` visits now redirect to `/projects`; bootstrap failure has an accessible Chinese error and retry action instead of being treated as anonymous.
+- Versioned bootstrap/login requests so older `/me` work cannot write over a newer login session.
+- Logout starts its CSRF-protected request before local sensitive state/query cache are immediately cleared. It catches failed server logout and displays a persistent accessible Chinese message after redirecting to login.
+- Added exact coverage for blank forms (no login request), pending duplicate submits, API 204, non-JSON errors, non-string `detail` fallback, bootstrap retry/network errors, stale bootstrap resolution, client-lifetime isolation, and logout failure UI.
+
+### RED evidence
+
+After adding the review regression tests before production refactoring, the command below exited `1`:
+
+```powershell
+cd web
+npm test
+```
+
+It reported 11 failing tests across four files. Expected failures included `TypeError: ApiClient is not a constructor`, absent `无法验证登录状态` retry UI, absent `正在验证登录状态…` login gate, `/login` not redirecting an authenticated session, and authentication content remaining after a provider-client `401`. This established the review behavior was not present before the implementation.
+
+### GREEN evidence
+
+Focused lifecycle regression command:
+
+```powershell
+cd web
+npm test -- src/auth/AuthProvider.test.tsx
+```
+
+Result: 1 test file passed, 3 tests passed, exit `0`.
+
+Final commands:
+
+```powershell
+cd web
+npm test
+npm run build
+```
+
+Results: `npm test` passed 4 test files / 18 tests with exit `0`. `npm run build` passed `tsc -b && vite build` with exit `0`, producing `web/dist/index.html` and hashed assets.

@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
+import { useAuth } from '../auth/AuthProvider'
 import { LoginPage } from '../auth/LoginPage'
 import { ProtectedRoute } from '../auth/ProtectedRoute'
 import { AppShell } from '../layout/AppShell'
@@ -8,6 +9,9 @@ function ProjectsPlaceholder() {
 }
 
 export function App() {
+  const { bootstrapState, bootstrapError, retryBootstrap } = useAuth()
+  if (bootstrapState === 'loading') return <main className="loading-screen">正在验证登录状态…</main>
+  if (bootstrapState === 'error') return <main className="loading-screen"><section><p className="alert" role="alert">{bootstrapError}</p><button type="button" onClick={retryBootstrap}>重试</button></section></main>
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />

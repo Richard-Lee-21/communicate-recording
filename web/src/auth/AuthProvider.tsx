@@ -1,71 +1,97 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ApiError, apiRequest, setCsrfToken, setUnauthorizedHandler } from '../api/client'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ApiClient, ApiError } from '../api/client'
 import type { AuthResponse, AuthUser } from '../api/types'
 import { queryClient } from '../app/queryClient'
 
+type BootstrapState = 'loading' | 'ready' | 'error'
+
 interface AuthContextValue {
+  client: ApiClient
   user: AuthUser | null
-  ready: boolean
+  bootstrapState: BootstrapState
+  bootstrapError: string | null
+  logoutError: string | null
+  retryBootstrap: () => void
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
-function applySession(session: AuthResponse | null, setUser: (user: AuthUser | null) => void) {
-  setUser(session?.user ?? null)
-  setCsrfToken(session?.csrf_token ?? null)
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const clientRef = useRef<ApiClient | null>(null)
+  if (!clientRef.current) clientRef.current = new ApiClient()
+  const client = clientRef.current
   const [user, setUser] = useState<AuthUser | null>(null)
-  const [ready, setReady] = useState(false)
+  const [bootstrapState, setBootstrapState] = useState<BootstrapState>('loading')
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
+  const bootstrapVersion = useRef(0)
 
   const clearSession = useCallback(() => {
-    applySession(null, setUser)
+    client.setCsrfToken(null)
+    setUser(null)
     queryClient.clear()
-  }, [])
+  }, [client])
 
   useEffect(() => {
-    setUnauthorizedHandler(clearSession)
-    return () => setUnauthorizedHandler(null)
-  }, [clearSession])
+    const handler = () => clearSession()
+    client.setUnauthorizedHandler(handler)
+    return () => {
+      client.setCsrfToken(null)
+      client.setUnauthorizedHandler(null)
+    }
+  }, [client, clearSession])
 
-  useEffect(() => {
-    let active = true
-    apiRequest<AuthResponse>('/api/auth/me')
+  const bootstrap = useCallback(() => {
+    const requestVersion = ++bootstrapVersion.current
+    setBootstrapState('loading')
+    setBootstrapError(null)
+    client.request<AuthResponse>('/api/auth/me')
       .then((session) => {
-        if (active) applySession(session, setUser)
+        if (bootstrapVersion.current !== requestVersion) return
+        client.setCsrfToken(session.csrf_token)
+        setUser(session.user)
+        setBootstrapState('ready')
       })
       .catch((error: unknown) => {
-        if (active && error instanceof ApiError && error.status === 401) clearSession()
+        if (bootstrapVersion.current !== requestVersion) return
+        if (error instanceof ApiError && error.status === 401) {
+          clearSession()
+          setBootstrapState('ready')
+          return
+        }
+        setBootstrapError('无法验证登录状态，请检查网络后重试。')
+        setBootstrapState('error')
       })
-      .finally(() => {
-        if (active) setReady(true)
-      })
-    return () => {
-      active = false
-    }
-  }, [clearSession])
+  }, [client, clearSession])
+
+  useEffect(() => { bootstrap() }, [bootstrap])
 
   const login = useCallback(async (username: string, password: string) => {
-    const session = await apiRequest<AuthResponse>('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+    const requestVersion = ++bootstrapVersion.current
+    const session = await client.request<AuthResponse>('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
     })
-    applySession(session, setUser)
-  }, [])
+    if (bootstrapVersion.current !== requestVersion) return
+    client.setCsrfToken(session.csrf_token)
+    setUser(session.user)
+    setLogoutError(null)
+    setBootstrapState('ready')
+  }, [client])
 
   const logout = useCallback(async () => {
+    const logoutRequest = client.request('/api/auth/logout', { method: 'POST', csrf: true })
+    clearSession()
     try {
-      await apiRequest('/api/auth/logout', { method: 'POST', csrf: true })
-    } finally {
-      clearSession()
+      await logoutRequest
+      setLogoutError(null)
+    } catch {
+      setLogoutError('服务器退出登录失败。请重试；如无法恢复，请关闭浏览器。')
     }
-  }, [clearSession])
+  }, [client, clearSession])
 
-  const value = useMemo(() => ({ user, ready, login, logout }), [user, ready, login, logout])
+  const value = useMemo(() => ({ client, user, bootstrapState, bootstrapError, logoutError, retryBootstrap: bootstrap, login, logout }), [client, user, bootstrapState, bootstrapError, logoutError, bootstrap, login, logout])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

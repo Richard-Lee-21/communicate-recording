@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
-import { apiRequest } from '../api/client'
+import { useAuth } from './AuthProvider'
 import { AuthProvider } from './AuthProvider'
 import { ProtectedRoute } from './ProtectedRoute'
 
@@ -29,6 +29,11 @@ it('redirects anonymous users to login', async () => {
   expect(await screen.findByTestId('location')).toHaveTextContent('/login')
 })
 
+function PrivateRequest() {
+  const { client } = useAuth()
+  return <button onClick={() => void client.request('/api/private').catch(() => undefined)}>refresh</button>
+}
+
 it('clears authenticated content and redirects after an API 401', async () => {
   const user = userEvent.setup()
   vi.stubGlobal(
@@ -44,7 +49,7 @@ it('clears authenticated content and redirects after an API 401', async () => {
         <Routes>
           <Route path="/login" element={<CurrentPath />} />
           <Route element={<ProtectedRoute />}>
-            <Route path="/projects" element={<button onClick={() => void apiRequest('/api/private').catch(() => undefined)}>refresh</button>} />
+            <Route path="/projects" element={<PrivateRequest />} />
           </Route>
         </Routes>
       </AuthProvider>
