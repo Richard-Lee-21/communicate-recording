@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -11,6 +12,10 @@ function session(username = 'manager.test') { return new Response(JSON.stringify
 function anonymous() { return new Response(JSON.stringify({ detail: 'Not authenticated' }), { status: 401 }) }
 function renderLogin() {
   return render(<MemoryRouter initialEntries={['/login']}><AuthProvider><Routes><Route path="/login" element={<LoginPage />} /><Route path="/projects" element={<CurrentPath />} /></Routes></AuthProvider></MemoryRouter>)
+}
+function renderApp(entries: string[]) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={entries}><AuthProvider><App /></AuthProvider></MemoryRouter></QueryClientProvider>)
 }
 
 describe('LoginPage', () => {
@@ -82,14 +87,14 @@ describe('LoginPage', () => {
 
   it('redirects an authenticated user away from login after bootstrap', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(session()))
-    render(<MemoryRouter initialEntries={['/login']}><AuthProvider><App /></AuthProvider></MemoryRouter>)
+    renderApp(['/login'])
     expect(await screen.findByText('项目总览')).toBeInTheDocument()
   })
 
   it('shows a persistent logout failure message after clearing local content and redirecting', async () => {
     const user = userEvent.setup()
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(session()).mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'server unavailable' }), { status: 503 })))
-    render(<MemoryRouter initialEntries={['/projects']}><AuthProvider><App /></AuthProvider></MemoryRouter>)
+    renderApp(['/projects'])
     await user.click(await screen.findByRole('button', { name: '退出登录' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('服务器退出登录失败')
     expect(screen.queryByText('项目总览')).not.toBeInTheDocument()

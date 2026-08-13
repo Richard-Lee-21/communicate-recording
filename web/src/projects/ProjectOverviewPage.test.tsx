@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -61,6 +61,54 @@ describe('ProjectOverviewPage', () => {
     expect((request.headers as Headers).get('X-CSRF-Token')).toBe('csrf-token')
     resolveCreate(new Response(JSON.stringify({ id: 'alpha', name: 'Alpha', status: 'ACTIVE', created_at: '2026-08-13T02:00:00Z', ended_at: null }), { status: 201 }))
     expect(await screen.findByText('Alpha')).toBeInTheDocument()
+  })
+
+  it('rejects whitespace-only and 256-character names while accepting exactly 255 characters', async () => {
+    const user = userEvent.setup()
+    const name255 = 'a'.repeat(255)
+    const fetchMock = vi.fn().mockResolvedValueOnce(session()).mockResolvedValueOnce(projects([])).mockResolvedValueOnce(new Response(JSON.stringify({ id: 'long', name: name255, status: 'ACTIVE', created_at: '2026-08-13T02:00:00Z', ended_at: null }), { status: 201 })).mockResolvedValueOnce(projects([]))
+    vi.stubGlobal('fetch', fetchMock)
+    renderOverview()
+    await screen.findByText('还没有可访问的项目')
+    await user.click(screen.getByRole('button', { name: '创建项目' }))
+    const input = screen.getByLabelText('项目名称')
+    await user.type(input, '   ')
+    await user.click(screen.getByRole('button', { name: '确认创建' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('1–255')
+    await user.clear(input)
+    await user.type(input, name255)
+    await user.click(screen.getByRole('button', { name: '确认创建' }))
+    expect(fetchMock.mock.calls[2]![1]).toMatchObject({ body: JSON.stringify({ name: name255 }) })
+    await user.click(screen.getByRole('button', { name: '创建项目' }))
+    const tooLong = screen.getByLabelText('项目名称')
+    expect(tooLong).toHaveAttribute('maxLength', '255')
+    fireEvent.change(tooLong, { target: { value: 'a'.repeat(256) } })
+    await user.click(screen.getByRole('button', { name: '确认创建' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('1–255')
+  })
+
+  it('closes the dialog with Escape and returns focus to its opener', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(session()).mockResolvedValueOnce(projects([])))
+    renderOverview()
+    const opener = await screen.findByRole('button', { name: '创建项目' })
+    await user.click(opener)
+    expect(screen.getByLabelText('项目名称')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(opener).toHaveFocus()
+  })
+
+  it('traps Tab focus inside the dialog', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(session()).mockResolvedValueOnce(projects([])))
+    renderOverview()
+    await user.click(await screen.findByRole('button', { name: '创建项目' }))
+    const input = screen.getByLabelText('项目名称')
+    await user.keyboard('{Shift>}{Tab}{/Shift}')
+    expect(screen.getByRole('button', { name: '确认创建' })).toHaveFocus()
+    await user.tab()
+    expect(input).toHaveFocus()
   })
 
   it('keeps a fresh request error visible beside cached project cards', async () => {

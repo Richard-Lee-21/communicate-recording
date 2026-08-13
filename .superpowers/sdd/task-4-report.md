@@ -39,3 +39,23 @@
 - `web/src/projects/ProjectMembersPanel.tsx`
 - `web/src/projects/ProjectOverviewPage.test.tsx`
 - `web/src/projects/ProjectMembersPanel.test.tsx`
+
+## Review fixes
+
+### RED
+
+- Added project-dialog cases for whitespace-only, 255-character, and 256-character names plus Escape, focus return, and Tab trapping. The focused run failed as expected because validation still capped names at 55 and no keyboard/focus behavior existed.
+- Added route-level 404, member mutation 403/404/409/422, and project-mutation 401 redirect/detail cases. The 401 test initially failed because the ApiClient's global unauthorised handler cleared protected state without preserving detail at login.
+
+### GREEN
+
+- Project dialog now accepts 1–255 trimmed non-whitespace characters, has `maxLength=255`, reports 1–255 validation, closes on Escape, traps Tab within its controls, and restores focus to its opener.
+- ApiClient sends both 401 detail and request path to AuthProvider. Non-auth API 401 detail is retained as a login alert before the session and query cache are cleared; `/api/auth/me` and login 401s do not create a duplicate global alert.
+- Workspace 404 and member 403/404/409/422 details render in accessible alerts; cached members remain mounted on mutation errors.
+- Removed the duplicate production QueryClientProvider from App; `main.tsx` is the single production boundary. App-oriented tests now provide their own QueryClientProvider.
+- Updated the bootstrap recovery fixture with the required incidental project-list response.
+
+### Verification
+
+- `cd web && npm test` — 8 files, 36 tests passed.
+- `cd web && npm run build` — passed.

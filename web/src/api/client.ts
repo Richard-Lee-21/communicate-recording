@@ -11,13 +11,13 @@ export class ApiError extends Error {
 
 export class ApiClient {
   private csrfToken: string | null = null
-  private unauthorizedHandler: (() => void) | null = null
+  private unauthorizedHandler: ((detail: string, path: string) => void) | null = null
 
   setCsrfToken(token: string | null) {
     this.csrfToken = token
   }
 
-  setUnauthorizedHandler(handler: (() => void) | null) {
+  setUnauthorizedHandler(handler: ((detail: string, path: string) => void) | null) {
     this.unauthorizedHandler = handler
   }
 
@@ -36,7 +36,7 @@ export class ApiClient {
         // Preserve the HTTP status text when the error response is not JSON.
       }
       const error = new ApiError(response.status, detail)
-      if (error.status === 401) this.unauthorizedHandler?.()
+      if (error.status === 401) this.unauthorizedHandler?.(error.detail, path)
       throw error
     }
     if (response.status === 204) return undefined as T

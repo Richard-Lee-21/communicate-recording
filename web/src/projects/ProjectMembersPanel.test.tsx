@@ -49,4 +49,16 @@ describe('ProjectMembersPanel', () => {
     await user.click(screen.getByRole('button', { name: '添加协作者' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('成员已在项目中')
   })
+
+  it.each([403, 404, 409, 422])('keeps cached members and shows a %i mutation detail', async (status) => {
+    const user = userEvent.setup()
+    const detail = `status ${status}`
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(session()).mockResolvedValueOnce(new Response(JSON.stringify(memberList))).mockResolvedValueOnce(new Response(JSON.stringify({ detail }), { status })))
+    renderMembers('OWNER')
+    await screen.findByText('manager')
+    await user.type(screen.getByLabelText('协作者用户名'), 'candidate')
+    await user.click(screen.getByRole('button', { name: '添加协作者' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail)
+    expect(screen.getByText('manager')).toBeInTheDocument()
+  })
 })

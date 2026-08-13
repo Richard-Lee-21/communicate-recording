@@ -4,7 +4,7 @@ import { ApiError } from '../api/client'
 import { useAuth } from './AuthProvider'
 
 export function LoginPage() {
-  const { bootstrapState, bootstrapError, logoutError, retryBootstrap, user, login } = useAuth()
+  const { bootstrapState, bootstrapError, logoutError, authenticationError, retryBootstrap, user, login } = useAuth()
   const navigate = useNavigate()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -40,6 +40,7 @@ export function LoginPage() {
         <h1 id="login-title">沟通录音管理</h1>
         <p className="muted">请使用项目经理账号登录。</p>
         {logoutError && <p className="alert" role="alert">{logoutError}</p>}
+        {authenticationError && <p className="alert" role="alert">{authenticationError}</p>}
         <form onSubmit={submit} noValidate>
           <label>
             用户名
